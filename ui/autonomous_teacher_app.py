@@ -264,6 +264,7 @@ with tab3:
                 vector_database=db,
                 embedding_generator=embedder,
                 curriculum=st.session_state.curriculum,
+                pdf_hash=st.session_state.pdf_hash,
                 ollama_model="mistral"
             )
             

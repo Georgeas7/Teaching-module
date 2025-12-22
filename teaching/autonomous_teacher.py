@@ -46,6 +46,7 @@ class AutonomousTeacher:
         vector_database,
         embedding_generator,
         curriculum: List[Dict[str, str]],
+        pdf_hash: str,
         ollama_model: str = "mistral",
         output_dir: str = "./lectures/autonomous"
     ):
@@ -56,16 +57,22 @@ class AutonomousTeacher:
             vector_database: VectorDatabase instance
             embedding_generator: EmbeddingGenerator instance
             curriculum: List of teaching units (chapters/sections)
+            pdf_hash: SHA-256 hash of the PDF (for cache keying)
             ollama_model: Ollama model to use (default: mistral)
             output_dir: Directory to save lectures
         """
         self.vector_db = vector_database
         self.embedding_gen = embedding_generator
         self.curriculum = curriculum
+        self.pdf_hash = pdf_hash
         self.ollama_model = ollama_model
         self.output_dir = Path(output_dir)
         
-        # Create output directory
+        # Create lecture cache directory
+        self.cache_dir = Path("./data/lectures") / pdf_hash
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Create output directory (for backward compatibility)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         
         # Teaching state
@@ -74,7 +81,7 @@ class AutonomousTeacher:
         
         logger.info(
             f"AutonomousTeacher initialized: {len(curriculum)} units, "
-            f"model={ollama_model}"
+            f"model={ollama_model}, cache_dir={self.cache_dir}"
         )
     
     def teach_entire_curriculum(self) -> Generator[Dict[str, str], None, None]:
@@ -128,16 +135,34 @@ class AutonomousTeacher:
         """
         Teach a single curriculum unit.
         
+        IMPLEMENTS LECTURE CACHING:
+        - Checks cache before generating
+        - Loads cached lecture if available
+        - Generates and caches new lectures
+        
         Args:
             unit: Curriculum unit dict
             unit_num: Current unit number
             total_units: Total number of units
         
         Returns:
-            Generated lecture text
+            Generated or cached lecture text
         """
         unit_title = unit['title']
         
+        # Check cache first
+        cache_file = self.cache_dir / f"lesson_{unit_num}.txt"
+        
+        if cache_file.exists():
+            logger.info(f"  📦 Loading cached lecture: {cache_file.name}")
+            try:
+                cached_lecture = cache_file.read_text(encoding='utf-8')
+                logger.info(f"  ✓ Cached lecture loaded ({len(cached_lecture)} chars)")
+                return cached_lecture
+            except Exception as e:
+                logger.warning(f"  ⚠️ Failed to load cache: {e}. Regenerating...")
+        
+        # Cache miss - generate new lecture
         try:
             # Step 1: Retrieve relevant content
             logger.info(f"  📖 Retrieving content for: {unit_title}")
@@ -145,19 +170,26 @@ class AutonomousTeacher:
             
             if not context:
                 logger.warning(f"  ⚠️ No content found for: {unit_title}")
-                return self._generate_no_content_message(unit_title)
+                lecture = self._generate_no_content_message(unit_title, unit_num, total_units)
+            else:
+                # Step 2: Generate human-like lecture
+                logger.info(f"  🎓 Generating lecture...")
+                lecture = self._generate_teacher_lecture(unit_title, context, unit_num, total_units)
+                logger.info(f"  ✓ Lecture generated ({len(lecture)} chars)")
             
-            # Step 2: Generate human-like lecture
-            logger.info(f"  🎓 Generating lecture...")
-            lecture = self._generate_teacher_lecture(unit_title, context, unit_num, total_units)
-            
-            logger.info(f"  ✓ Lecture generated ({len(lecture)} chars)")
+            # Step 3: Save to cache
+            try:
+                cache_file.write_text(lecture, encoding='utf-8')
+                logger.info(f"  💾 Cached lecture: {cache_file.name}")
+            except Exception as e:
+                logger.warning(f"  ⚠️ Failed to cache lecture: {e}")
             
             return lecture
             
         except Exception as e:
             logger.error(f"  ✗ Error teaching unit: {e}")
             return f"Error teaching {unit_title}: {str(e)}"
+
     
     def _retrieve_context(self, topic: str, top_k: int = 3) -> str:
         """
@@ -218,6 +250,11 @@ class AutonomousTeacher:
         This is the CORE of autonomous teaching.
         The prompt ensures natural, conversational, teacher-like speech.
         
+        CLEAN OUTPUT FORMAT:
+        - Lesson numbering controlled by code, NOT LLM
+        - LLM outputs ONLY teaching content
+        - No verbose separators
+        
         INCLUDES GRACEFUL ERROR HANDLING:
         - If Ollama times out, returns a friendly teacher message
         - Teaching continues with next topic instead of crashing
@@ -231,10 +268,10 @@ class AutonomousTeacher:
         Returns:
             Generated lecture text (or friendly error message if timeout)
         """
-        # Shorten the prompt to reduce generation time
+        # Simplified prompt - LLM outputs ONLY teaching content
         prompt = f"""You are a classroom teacher. Teach this topic briefly and clearly.
 
-LESSON {unit_num}/{total_units}: {topic}
+TOPIC: {topic}
 
 TEXTBOOK CONTENT:
 {context}
@@ -246,6 +283,8 @@ INSTRUCTIONS:
 4. Use ONLY the textbook content above
 5. Keep it conversational, not bullet points
 6. Aim for 200-300 words (brief but complete)
+7. DO NOT include any headers, lesson numbers, or separators
+8. Output ONLY the teaching content
 
 STRUCTURE:
 1. Brief introduction (1-2 sentences)
@@ -256,17 +295,12 @@ Now, teach this lesson:"""
 
         try:
             # Generate with Ollama
-            lecture = generate_with_ollama(prompt, model=self.ollama_model)
+            lecture_content = generate_with_ollama(prompt, model=self.ollama_model)
             
-            # Add header
-            header = f"""
-{'=' * 70}
-LESSON {unit_num}/{total_units}: {topic}
-{'=' * 70}
-
-"""
+            # Add clean header (controlled by code, not LLM)
+            header = f"Lesson {unit_num}\n\n"
             
-            return header + lecture
+            return header + lecture_content.strip()
             
         except Exception as e:
             # Graceful error handling - return friendly teacher message
@@ -274,6 +308,7 @@ LESSON {unit_num}/{total_units}: {topic}
             logger.info("  Generating friendly error message and continuing...")
             
             return self._generate_timeout_message(topic, unit_num, total_units)
+
     
     def _generate_timeout_message(self, topic: str, unit_num: int, total_units: int) -> str:
         """
@@ -281,10 +316,7 @@ LESSON {unit_num}/{total_units}: {topic}
         
         This allows teaching to continue gracefully instead of crashing.
         """
-        return f"""
-{'=' * 70}
-LESSON {unit_num}/{total_units}: {topic}
-{'=' * 70}
+        return f"""Lesson {unit_num}
 
 Hello students! I apologize, but I'm having some difficulty preparing 
 this particular lesson on "{topic}" right now. The content might be 
@@ -303,15 +335,12 @@ Let's continue with our next lesson.
 Note: This topic may require breaking down into smaller sub-topics 
 for better teaching. You can try requesting this topic specifically 
 in the topic-based tutor mode (python app.py) for a more focused 
-explanation.
-"""
+explanation."""
+
     
-    def _generate_no_content_message(self, topic: str) -> str:
+    def _generate_no_content_message(self, topic: str, unit_num: int, total_units: int) -> str:
         """Generate a message when no content is found for a topic."""
-        return f"""
-{'=' * 70}
-LESSON: {topic}
-{'=' * 70}
+        return f"""Lesson {unit_num}
 
 I apologize, but I could not find sufficient content in the textbook 
 about "{topic}" to teach this lesson properly.
@@ -320,8 +349,8 @@ This might mean:
 - The topic is not covered in detail in this textbook
 - The topic might be referenced elsewhere with different terminology
 
-Let's move on to the next lesson.
-"""
+Let's move on to the next lesson."""
+
     
     def _save_lecture(self, unit: Dict[str, str], lecture: str, unit_num: int):
         """
@@ -366,6 +395,7 @@ def create_autonomous_teacher(
     vector_database,
     embedding_generator,
     curriculum: List[Dict[str, str]],
+    pdf_hash: str,
     ollama_model: str = "mistral"
 ) -> AutonomousTeacher:
     """
@@ -375,6 +405,7 @@ def create_autonomous_teacher(
         vector_database: VectorDatabase instance
         embedding_generator: EmbeddingGenerator instance
         curriculum: List of teaching units
+        pdf_hash: SHA-256 hash of the PDF (for cache keying)
         ollama_model: Ollama model name
     
     Returns:
@@ -384,5 +415,6 @@ def create_autonomous_teacher(
         vector_database=vector_database,
         embedding_generator=embedding_generator,
         curriculum=curriculum,
+        pdf_hash=pdf_hash,
         ollama_model=ollama_model
     )
