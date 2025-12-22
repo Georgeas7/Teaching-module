@@ -28,6 +28,11 @@ from vector_store.embeddings import EmbeddingGenerator
 from teaching.rag_engine import RAGTeachingEngine
 from ingestion.document_loader import DocumentLoader
 from ingestion.text_processor import chunk_text
+from ingestion.pdf_fingerprint import (
+    compute_bytes_hash, 
+    get_chroma_path_for_pdf, 
+    pdf_embeddings_exist
+)
 
 # Page Config
 st.set_page_config(
@@ -42,6 +47,8 @@ if 'processed_pdf' not in st.session_state:
     st.session_state.processed_pdf = False
 if 'db_ready' not in st.session_state:
     st.session_state.db_ready = False
+if 'pdf_hash' not in st.session_state:
+    st.session_state.pdf_hash = None
 
 # --- Sidebar Configuration ---
 with st.sidebar:
@@ -52,24 +59,49 @@ with st.sidebar:
     teaching_mode = st.radio(
         "Select Mode:",
         ["OFFLINE", "LLM"],
-        help="OFFLINE: Fast, free, no API. LLM: High quality, uses Gemini."
+        help="OFFLINE: Fast, free, no API. LLM: High quality, uses Ollama (local)."
     )
     
     st.divider()
     
-    # API Key check
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if api_key:
-        st.success("✅ Gemini API Key found")
+    # LLM Provider selection (only shown in LLM mode)
+    if teaching_mode == "LLM":
+        llm_provider = st.selectbox(
+            "LLM Provider:",
+            ["ollama", "gemini", "openai"],
+            index=0,  # Default to Ollama
+            help="Ollama runs locally, Gemini/OpenAI require API keys"
+        )
     else:
-        st.warning("⚠️ No Gemini API Key found")
-        if teaching_mode == "LLM":
-            st.error("LLM mode requires an API key!")
+        llm_provider = "ollama"  # Default, not used in OFFLINE mode
+    
+    st.divider()
+    
+    # API Key check (only for non-Ollama providers)
+    if llm_provider == "gemini":
+        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if api_key:
+            st.success("✅ Gemini API Key found")
+        else:
+            st.warning("⚠️ No Gemini API Key found")
+            if teaching_mode == "LLM":
+                st.error("LLM mode with Gemini requires an API key!")
+    elif llm_provider == "openai":
+        api_key = os.getenv("OPENAI_API_KEY")
+        if api_key:
+            st.success("✅ OpenAI API Key found")
+        else:
+            st.warning("⚠️ No OpenAI API Key found")
+            if teaching_mode == "LLM":
+                st.error("LLM mode with OpenAI requires an API key!")
+    else:  # Ollama
+        st.info("🦙 Using Ollama (local, no API key needed)")
     
     st.divider()
     st.info(
         "**System Status**\n"
         f"• Mode: {teaching_mode}\n"
+        f"• LLM: {llm_provider}\n"
         f"• DB Ready: {'Yes' if st.session_state.db_ready else 'No'}"
     )
 
@@ -89,62 +121,98 @@ with tab1:
         if st.button("Process PDF", type="primary"):
             with st.status("Processing Textbook...", expanded=True) as status:
                 try:
-                    # 1. Save temp file
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-                        tmp_file.write(uploaded_file.getvalue())
-                        tmp_path = tmp_file.name
+                    # 1. Compute PDF hash for fingerprinting
+                    st.write("🔍 Computing PDF fingerprint...")
+                    pdf_bytes = uploaded_file.getvalue()
+                    pdf_hash = compute_bytes_hash(pdf_bytes)
+                    st.write(f"✓ PDF Hash: {pdf_hash[:16]}... (truncated)")
                     
-                    st.write("✓ PDF saved locally")
+                    # Store hash in session state
+                    st.session_state.pdf_hash = pdf_hash
                     
-                    # 2. Load PDF
-                    st.write("📖 Reading PDF content...")
-                    loader = DocumentLoader()
-                    text = loader.load_pdf(tmp_path)
-                    st.write(f"✓ Loaded {len(text):,} characters")
+                    # 2. Check if embeddings already exist
+                    chroma_path = get_chroma_path_for_pdf(pdf_hash, base_dir="./data/chroma_db")
                     
-                    # 3. Chunk
-                    st.write("✂️ Chunking text...")
-                    chunks = chunk_text(text, chunk_size=600, chunk_overlap=60)
-                    st.write(f"✓ Created {len(chunks)} text chunks")
-                    
-                    # 4. Embeddings
-                    st.write("🧠 Generating embeddings (Gemini)...")
-                    generator = EmbeddingGenerator(provider="gemini")
-                    embeddings = generator.generate_embeddings_batch(chunks)
-                    st.write(f"✓ Generated {len(embeddings)} embeddings")
-                    
-                    # 5. Filter successful embeddings
-                    valid_chunks = []
-                    valid_embeddings = []
-                    for i, emb in enumerate(embeddings):
-                        if emb and len(emb) > 0:
-                            valid_chunks.append(chunks[i])
-                            valid_embeddings.append(emb)
-                    
-                    if len(valid_chunks) < len(chunks):
-                        st.warning(f"⚠️ Failed to generate embeddings for {len(chunks) - len(valid_chunks)} chunks (likely due to rate limits). Proceeding with {len(valid_chunks)} valid chunks.")
-                    
-                    if not valid_chunks:
-                        st.error("❌ Failed to generate any embeddings. Please check your API key and quotas.")
-                        status.update(label="❌ Embedding Failed", state="error")
-                        st.stop()
+                    if pdf_embeddings_exist(pdf_hash, base_dir="./data/chroma_db"):
+                        # Embeddings exist - REUSE them!
+                        st.success("✅ This PDF has been processed before!")
+                        st.info(f"📦 Reusing existing embeddings from: {chroma_path}")
+                        st.write("⚡ Skipping text extraction and embedding generation...")
+                        
+                        # Load existing database
+                        db = VectorDatabase(
+                            collection_name="ai_tutor_documents",
+                            persist_directory=str(chroma_path)
+                        )
+                        
+                        doc_count = db.get_document_count()
+                        st.write(f"✓ Loaded {doc_count} existing document chunks")
+                        
+                        st.session_state.processed_pdf = True
+                        st.session_state.db_ready = True
+                        status.update(label="✅ Loaded Existing Embeddings!", state="complete", expanded=False)
+                        st.balloons()
+                        
+                    else:
+                        # New PDF - Generate embeddings
+                        st.info("📝 New PDF detected. Generating embeddings...")
+                        
+                        # Save temp file
+                        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
+                            tmp_file.write(pdf_bytes)
+                            tmp_path = tmp_file.name
+                        
+                        st.write("✓ PDF saved locally")
+                        
+                        # Load PDF
+                        st.write("📖 Reading PDF content...")
+                        loader = DocumentLoader()
+                        text = loader.load_pdf(tmp_path)
+                        st.write(f"✓ Loaded {len(text):,} characters")
+                        
+                        # Chunk
+                        st.write("✂️ Chunking text...")
+                        chunks = chunk_text(text, chunk_size=600, chunk_overlap=60)
+                        st.write(f"✓ Created {len(chunks)} text chunks")
+                        
+                        # Embeddings (ONLY ONCE for new PDFs)
+                        st.write("🧠 Generating embeddings (Gemini - ONE TIME ONLY)...")
+                        generator = EmbeddingGenerator(provider="gemini")
+                        embeddings = generator.generate_embeddings_batch(chunks)
+                        st.write(f"✓ Generated {len(embeddings)} embeddings")
+                        
+                        # Filter successful embeddings
+                        valid_chunks = []
+                        valid_embeddings = []
+                        for i, emb in enumerate(embeddings):
+                            if emb and len(emb) > 0:
+                                valid_chunks.append(chunks[i])
+                                valid_embeddings.append(emb)
+                        
+                        if len(valid_chunks) < len(chunks):
+                            st.warning(f"⚠️ Failed to generate embeddings for {len(chunks) - len(valid_chunks)} chunks. Proceeding with {len(valid_chunks)} valid chunks.")
+                        
+                        if not valid_chunks:
+                            st.error("❌ Failed to generate any embeddings. Please check your API key and quotas.")
+                            status.update(label="❌ Embedding Failed", state="error")
+                            st.stop()
 
-                    # 6. Store
-                    st.write("💾 Storing in Vector Database...")
-                    # Re-initialize DB to ensure clean state or append? 
-                    # For demo, we might want to clear old data or use a specific collection
-                    db = VectorDatabase(collection_name="ai_tutor_demo", persist_directory="./data/chroma_db_demo")
-                    db.clear_collection() # Fresh start for demo
-                    db.add_documents(valid_chunks, valid_embeddings)
-                    st.write(f"✓ Saved {len(valid_chunks)} documents to ChromaDB")
-                    
-                    # Cleanup
-                    os.unlink(tmp_path)
-                    
-                    st.session_state.processed_pdf = True
-                    st.session_state.db_ready = True
-                    status.update(label="✅ Processing Complete!", state="complete", expanded=False)
-                    st.balloons()
+                        # Store in hash-based directory
+                        st.write(f"💾 Storing in Vector Database at {chroma_path}...")
+                        db = VectorDatabase(
+                            collection_name="ai_tutor_documents",
+                            persist_directory=str(chroma_path)
+                        )
+                        db.add_documents(valid_chunks, valid_embeddings)
+                        st.write(f"✓ Saved {len(valid_chunks)} documents to ChromaDB")
+                        
+                        # Cleanup
+                        os.unlink(tmp_path)
+                        
+                        st.session_state.processed_pdf = True
+                        st.session_state.db_ready = True
+                        status.update(label="✅ Processing Complete!", state="complete", expanded=False)
+                        st.balloons()
                     
                 except Exception as e:
                     st.error(f"Processing failed: {e}")
@@ -154,23 +222,41 @@ with tab2:
     st.header("2. Teaching Room")
     
     if not st.session_state.db_ready:
-        # Check if DB exists on disk from previous run
-        if os.path.exists("./data/chroma_db_demo"):
-             st.info("Found existing database. Ready to teach!")
-             st.session_state.db_ready = True
+        st.warning("Please upload and process a textbook first in the 'Textbook Upload' tab.")
+        st.stop()
+    
+    # Get the ChromaDB path based on the PDF hash
+    if st.session_state.pdf_hash:
+        chroma_path = get_chroma_path_for_pdf(st.session_state.pdf_hash, base_dir="./data/chroma_db")
+    else:
+        # Fallback: check if any hash-based directories exist
+        base_path = Path("./data/chroma_db")
+        if base_path.exists():
+            hash_dirs = [d for d in base_path.iterdir() if d.is_dir()]
+            if hash_dirs:
+                # Use the most recent one
+                chroma_path = max(hash_dirs, key=lambda d: d.stat().st_mtime)
+                st.info(f"Using most recent database: {chroma_path.name[:16]}...")
+            else:
+                st.error("No processed PDFs found. Please upload a PDF first.")
+                st.stop()
         else:
-            st.warning("Please upload and process a textbook first in the 'Textbook Upload' tab.")
+            st.error("No database found. Please upload a PDF first.")
             st.stop()
     
     # Initialize Engine
     try:
-        db = VectorDatabase(collection_name="ai_tutor_demo", persist_directory="./data/chroma_db_demo")
+        db = VectorDatabase(
+            collection_name="ai_tutor_documents",
+            persist_directory=str(chroma_path)
+        )
         embedder = EmbeddingGenerator(provider="gemini")
         
-        # Initialize engine with selected mode
+        # Initialize engine with selected mode and provider
         engine = RAGTeachingEngine(
             vector_database=db,
             embedding_generator=embedder,
+            llm_provider=llm_provider,
             teaching_mode=teaching_mode,
             cache_dir="./lectures"
         )
@@ -200,11 +286,11 @@ with tab2:
                 if engine.teaching_mode == "OFFLINE":
                     st.caption("⚡ Offline Mode | 💾 Loaded from Database/Cache")
                 else:
-                    st.caption(f"🤖 LLM Mode ({engine.llm_model}) | 💾 Saved to Cache")
+                    st.caption(f"🤖 LLM Mode ({llm_provider}/{engine.llm_model}) | 💾 Saved to Cache")
                     
             except Exception as e:
                 st.error(f"An error occurred: {e}")
 
 # Footer
 st.markdown("---")
-st.markdown("AI Tutor System | v1.0 | Built with Streamlit, Gemini & ChromaDB")
+st.markdown("AI Tutor System | v2.0 | Built with Streamlit, Ollama, Gemini & ChromaDB")

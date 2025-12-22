@@ -24,6 +24,7 @@ TEACHING MODES:
 import logging
 import os
 import hashlib
+import requests
 from pathlib import Path
 from typing import Optional, List, Tuple, Dict, Any
 
@@ -33,6 +34,79 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+
+def generate_with_ollama(prompt: str, model: str = "mistral", max_retries: int = 2) -> str:
+    """
+    Generate text using Ollama's local LLM API with retry mechanism.
+    
+    This function sends a prompt to the Ollama service running locally
+    and returns the generated response. Includes retry logic for timeouts.
+    
+    Args:
+        prompt: The input prompt for text generation
+        model: The Ollama model to use (default: "mistral")
+        max_retries: Maximum number of retry attempts for timeouts (default: 2)
+    
+    Returns:
+        Generated text response from Ollama
+    
+    Raises:
+        Exception: If Ollama service is not running or request fails after retries
+    
+    Example:
+        >>> response = generate_with_ollama("Explain photosynthesis")
+        >>> print(response)
+    """
+    ollama_url = "http://localhost:11434/api/generate"
+    
+    for attempt in range(max_retries + 1):
+        try:
+            if attempt > 0:
+                logger.info(f"Retry attempt {attempt}/{max_retries}...")
+            else:
+                logger.info(f"Sending request to Ollama (model: {model})")
+            
+            response = requests.post(
+                ollama_url,
+                json={
+                    "model": model,
+                    "prompt": prompt,
+                    "stream": False
+                },
+                timeout=180  # Increased to 180 seconds for longer generations
+            )
+            
+            # Check if request was successful
+            if response.status_code == 200:
+                result = response.json()
+                generated_text = result.get("response", "")
+                logger.info(f"✓ Ollama generation successful ({len(generated_text)} chars)")
+                return generated_text
+            else:
+                error_msg = f"Ollama API error: {response.status_code} - {response.text}"
+                logger.error(error_msg)
+                raise Exception(error_msg)
+                
+        except requests.exceptions.ConnectionError:
+            error_msg = "Ollama service is not running. Please start Ollama."
+            logger.error(error_msg)
+            raise Exception(error_msg)
+        except requests.exceptions.Timeout:
+            if attempt < max_retries:
+                logger.warning(f"Ollama request timed out. Retrying... ({attempt + 1}/{max_retries})")
+                continue
+            else:
+                error_msg = "Ollama request timed out after multiple attempts. The content may be too large."
+                logger.error(error_msg)
+                raise Exception(error_msg)
+        except Exception as e:
+            error_msg = f"Ollama generation failed: {str(e)}"
+            logger.error(error_msg)
+            raise Exception(error_msg)
+    
+    # Should not reach here, but just in case
+    raise Exception("Ollama generation failed after all retry attempts")
 
 
 class RAGTeachingEngine:
@@ -49,7 +123,7 @@ class RAGTeachingEngine:
         self,
         vector_database,
         embedding_generator,
-        llm_provider: str = "gemini",
+        llm_provider: str = "ollama",  # Changed default to ollama
         llm_model: Optional[str] = None,
         top_k: int = 6,
         teaching_mode: str = "OFFLINE",
@@ -61,7 +135,7 @@ class RAGTeachingEngine:
         Args:
             vector_database: VectorDatabase instance
             embedding_generator: EmbeddingGenerator instance
-            llm_provider: "gemini" or "openai"
+            llm_provider: "ollama", "gemini", or "openai"
             llm_model: Model name
             top_k: Number of chunks to retrieve
             teaching_mode: "OFFLINE" or "LLM"
@@ -97,7 +171,9 @@ class RAGTeachingEngine:
     def _setup_llm_defaults(self):
         """Set default LLM models if not provided."""
         if self.llm_model is None:
-            if self.llm_provider == "gemini":
+            if self.llm_provider == "ollama":
+                self.llm_model = "mistral"
+            elif self.llm_provider == "gemini":
                 self.llm_model = "models/gemini-pro-latest"
             elif self.llm_provider == "openai":
                 self.llm_model = "gpt-3.5-turbo"
@@ -107,7 +183,21 @@ class RAGTeachingEngine:
     def _initialize_llm(self):
         """Initialize the LLM client."""
         try:
-            if self.llm_provider == "gemini":
+            if self.llm_provider == "ollama":
+                # For Ollama, we don't need to initialize a client
+                # We'll use the generate_with_ollama function directly
+                # Just verify that Ollama is running
+                try:
+                    response = requests.get("http://localhost:11434/api/tags", timeout=5)
+                    if response.status_code == 200:
+                        logger.info(f"Ollama service detected, using model: {self.llm_model}")
+                        self.llm_client = "ollama"  # Marker that Ollama is available
+                    else:
+                        raise Exception("Ollama service responded with error")
+                except Exception as e:
+                    raise Exception(f"Ollama service not available: {e}")
+                    
+            elif self.llm_provider == "gemini":
                 try:
                     import google.generativeai as genai
                 except ImportError:
@@ -245,12 +335,19 @@ INSTRUCTIONS:
 1. Use ONLY the textbook content above.
 2. Explain in simple, clear language.
 3. Structure: Introduction, Explanation, Key Points, Summary.
+4. Do NOT ask questions.
+5. Do NOT add external knowledge.
 
 Now, generate the lecture:"""
 
-        if self.llm_provider == "gemini":
+        if self.llm_provider == "ollama":
+            # Use Ollama for local generation
+            return generate_with_ollama(prompt, model=self.llm_model)
+            
+        elif self.llm_provider == "gemini":
             response = self.llm_client.generate_content(prompt)
             return response.text
+            
         elif self.llm_provider == "openai":
             response = self.llm_client.chat.completions.create(
                 model=self.llm_model,
@@ -261,6 +358,7 @@ Now, generate the lecture:"""
                 temperature=0.3
             )
             return response.choices[0].message.content
+            
         return "Error: Unknown provider"
 
     def teach(self, topic: str) -> str:
@@ -317,7 +415,7 @@ Now, generate the lecture:"""
 def create_teaching_engine(
     vector_database,
     embedding_generator,
-    llm_provider: str = "gemini",
+    llm_provider: str = "ollama",  # Changed to ollama
     teaching_mode: str = "OFFLINE"
 ):
     """Convenience factory."""
