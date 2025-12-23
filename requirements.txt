@@ -24,6 +24,9 @@ openai>=1.0.0
 streamlit>=1.28.0
 # gradio>=4.0.0  # Uncomment if using Gradio
 
+# Text-to-Speech (Offline)
+pyttsx3>=2.90  # Cross-platform offline TTS for AI teacher voice
+
 # Utilities
 numpy>=1.24.0
 pandas>=2.0.0

@@ -40,6 +40,34 @@ from ingestion.pdf_fingerprint import (
 from ingestion.curriculum_extractor import CurriculumExtractor
 from teaching.autonomous_teacher import AutonomousTeacher
 
+# --- Helper Functions ---
+
+def _render_lesson_with_bold(sentences: list, bold_index: int, lesson_number: int) -> str:
+    """
+    Render lesson text with one sentence in bold.
+    
+    Args:
+        sentences: List of sentences
+        bold_index: Index of sentence to render in bold (-1 for none)
+        lesson_number: The lesson number for the header
+    
+    Returns:
+        HTML string with formatted text
+    """
+    html_parts = [f'<div style="font-size: 18px; line-height: 1.8; padding: 20px; background-color: #f0f2f6; border-radius: 10px;">']
+    html_parts.append(f'<h3 style="color: #1f77b4; margin-bottom: 20px;">Lesson {lesson_number}</h3>')
+    
+    for i, sentence in enumerate(sentences):
+        if i == bold_index:
+            # Current sentence - render in bold with dark text
+            html_parts.append(f'<span style="font-weight: bold; font-size: 20px; color: #000000;">{sentence}</span> ')
+        else:
+            # Other sentences - render normally with dark text
+            html_parts.append(f'<span style="color: #333333;">{sentence}</span> ')
+    
+    html_parts.append('</div>')
+    return ''.join(html_parts)
+
 # Page Config
 st.set_page_config(
     page_title="Autonomous AI Teacher",
@@ -63,6 +91,12 @@ if 'teaching_started' not in st.session_state:
     st.session_state.teaching_started = False
 if 'current_lecture' not in st.session_state:
     st.session_state.current_lecture = ""
+if 'voice_enabled' not in st.session_state:
+    st.session_state.voice_enabled = True  # Default: voice ON
+if 'speech_rate' not in st.session_state:
+    st.session_state.speech_rate = 130  # Fixed: Slower for clarity
+if 'voice_volume' not in st.session_state:
+    st.session_state.voice_volume = 1.0  # Fixed: Maximum volume
 
 # --- Sidebar ---
 with st.sidebar:
@@ -86,12 +120,37 @@ with st.sidebar:
     
     st.divider()
     
+    # Voice Settings
+    st.subheader("🔊 Voice Settings")
+    
+    st.session_state.voice_enabled = st.checkbox(
+        "Enable AI Teacher Voice",
+        value=st.session_state.voice_enabled,
+        help="AI teacher will speak lessons aloud",
+        disabled=st.session_state.teaching_started  # Disable during teaching
+    )
+    
+    if st.session_state.voice_enabled:
+        st.info(
+            "**Voice Configuration**\n"
+            "• Speech Rate: 130 WPM (optimized for clarity)\n"
+            "• Volume: Maximum (100%)\n"
+            "• Voice: Female (system default)"
+        )
+    
+    # Show warning if teaching is active
+    if st.session_state.teaching_started:
+        st.warning("⚠️ Voice settings locked during teaching")
+    
+    st.divider()
+    
     # System Status
     st.info(
         "**System Status**\n"
         f"• PDF Processed: {'Yes' if st.session_state.pdf_processed else 'No'}\n"
         f"• Curriculum: {len(st.session_state.curriculum) if st.session_state.curriculum else 0} units\n"
-        f"• Teaching: {'Active' if st.session_state.teaching_started else 'Ready'}"
+        f"• Teaching: {'Active' if st.session_state.teaching_started else 'Ready'}\n"
+        f"• Voice: {'🔊 ON' if st.session_state.voice_enabled else '🔇 OFF'}"
     )
 
 # --- Main Area ---
@@ -268,32 +327,83 @@ with tab3:
                 ollama_model="mistral"
             )
             
+            # Enable voice if requested
+            if st.session_state.voice_enabled:
+                try:
+                    teacher.enable_voice(
+                        rate=st.session_state.speech_rate,
+                        volume=st.session_state.voice_volume,
+                        voice_gender="female"
+                    )
+                    st.info(f"🔊 Voice enabled: {st.session_state.speech_rate} WPM, Volume {int(st.session_state.voice_volume * 100)}%")
+                except Exception as e:
+                    st.warning(f"⚠️ Could not enable voice: {e}")
+                    st.info("Teaching will continue without voice output")
+            
             # Teaching container
             st.markdown("---")
             st.subheader("🎓 Live Teaching Session")
             
             progress_bar = st.progress(0)
             status_text = st.empty()
-            lecture_container = st.container()
+            lesson_text_container = st.empty()
             
-            # Teach entire curriculum
-            for progress in teacher.teach_entire_curriculum():
+            # Track current state
+            current_sentences = []
+            current_bold_index = -1
+            
+            # Teach entire curriculum with highlighting
+            for progress in teacher.teach_entire_curriculum_with_highlighting():
+                event_type = progress['type']
                 unit_num = progress['unit_number']
                 total = len(st.session_state.curriculum)
                 unit_title = progress['unit_title']
                 lecture = progress['lecture']
+                sentences = progress.get('sentences', [])
                 
-                # Update progress
+                # Update progress bar
                 progress_bar.progress(unit_num / total)
-                status_text.markdown(f"**Teaching:** Unit {unit_num}/{total} - {unit_title}")
+                status_text.markdown(f"**Teaching:** Lesson {unit_num}/{total} - {unit_title}")
                 
-                # Display lecture
-                with lecture_container:
-                    with st.expander(f"📖 Lesson {unit_num}: {unit_title}", expanded=(unit_num == 1)):
-                        st.markdown(lecture)
+                if event_type == 'lesson_start':
+                    # Store sentences for this lesson
+                    current_sentences = sentences
+                    current_bold_index = -1
+                    
+                    # Display full lesson text (all sentences, none bold yet)
+                    lesson_html = _render_lesson_with_bold(
+                        sentences, 
+                        bold_index=-1,
+                        lesson_number=unit_num
+                    )
+                    lesson_text_container.markdown(lesson_html, unsafe_allow_html=True)
                 
-                # Small delay for UI update
-                time.sleep(0.5)
+                elif event_type == 'sentence_start':
+                    # Update to show current sentence in bold
+                    sentence_idx = progress['sentence_index']
+                    current_bold_index = sentence_idx
+                    
+                    lesson_html = _render_lesson_with_bold(
+                        current_sentences,
+                        bold_index=current_bold_index,
+                        lesson_number=unit_num
+                    )
+                    lesson_text_container.markdown(lesson_html, unsafe_allow_html=True)
+                
+                elif event_type == 'sentence_end':
+                    # Remove bold from current sentence
+                    current_bold_index = -1
+                    
+                    lesson_html = _render_lesson_with_bold(
+                        current_sentences,
+                        bold_index=current_bold_index,
+                        lesson_number=unit_num
+                    )
+                    lesson_text_container.markdown(lesson_html, unsafe_allow_html=True)
+                
+                elif event_type == 'lesson_end':
+                    # Keep final text visible
+                    pass
             
             # Completion
             st.success("✅ Autonomous teaching session complete!")

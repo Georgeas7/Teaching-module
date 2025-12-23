@@ -79,10 +79,49 @@ class AutonomousTeacher:
         self.current_unit = 0
         self.teaching_complete = False
         
+        # TTS Engine (optional)
+        self.tts_engine = None
+        self.voice_enabled = False
+        
         logger.info(
             f"AutonomousTeacher initialized: {len(curriculum)} units, "
             f"model={ollama_model}, cache_dir={self.cache_dir}"
         )
+    
+    def enable_voice(self, rate: int = 150, volume: float = 0.9, voice_gender: str = "female"):
+        """
+        Enable text-to-speech voice output.
+        
+        Args:
+            rate: Speech rate in words per minute (default: 150 for clarity)
+            volume: Volume level 0.0-1.0 (default: 0.9)
+            voice_gender: Preferred voice gender "female" or "male"
+        """
+        try:
+            from teaching.tts_engine import create_tts_engine
+            
+            self.tts_engine = create_tts_engine(
+                rate=rate,
+                volume=volume,
+                voice_gender=voice_gender
+            )
+            self.voice_enabled = True
+            
+            logger.info("🔊 Voice output enabled")
+            
+        except Exception as e:
+            logger.error(f"Failed to enable voice: {e}")
+            logger.warning("Teaching will continue without voice output")
+            self.voice_enabled = False
+    
+    def disable_voice(self):
+        """Disable text-to-speech voice output."""
+        if self.tts_engine:
+            self.tts_engine.cleanup()
+            self.tts_engine = None
+        
+        self.voice_enabled = False
+        logger.info("🔇 Voice output disabled")
     
     def teach_entire_curriculum(self) -> Generator[Dict[str, str], None, None]:
         """
@@ -98,8 +137,10 @@ class AutonomousTeacher:
                 'is_complete': bool
             }
         """
-        logger.info("=" * 60)
+        logger.info("==" * 60)
         logger.info("AUTONOMOUS TEACHING SESSION STARTED")
+        if self.voice_enabled:
+            logger.info("🔊 Voice output: ENABLED")
         logger.info("=" * 60)
         
         total_units = len(self.curriculum)
@@ -113,6 +154,15 @@ class AutonomousTeacher:
             # Save lecture
             self._save_lecture(unit, lecture, i)
             
+            # Speak the lesson if voice is enabled
+            if self.voice_enabled and self.tts_engine:
+                try:
+                    logger.info(f"  🔊 Speaking lesson {i}...")
+                    self.tts_engine.speak_lesson(lecture, i)
+                except Exception as e:
+                    logger.error(f"  ✗ Voice output failed: {e}")
+                    logger.info("  Continuing without voice...")
+            
             # Yield progress
             yield {
                 'unit_number': i,
@@ -123,6 +173,145 @@ class AutonomousTeacher:
             }
             
             # Small delay between units (optional, for pacing)
+            if i < total_units:
+
+                time.sleep(1)
+        
+        self.teaching_complete = True
+        logger.info("\n" + "=" * 60)
+        logger.info("✅ AUTONOMOUS TEACHING SESSION COMPLETE")
+        logger.info("=" * 60)
+    
+    def teach_entire_curriculum_with_highlighting(self) -> Generator[Dict[str, any], None, None]:
+        """
+        Teach the entire curriculum with sentence-level highlighting support.
+        
+        This method yields progress updates for each sentence, enabling
+        synchronized bold highlighting in the UI.
+        
+        Yields:
+            Dictionary with teaching progress:
+            {
+                'type': 'lesson_start' | 'sentence_start' | 'sentence_end' | 'lesson_end',
+                'unit_number': int,
+                'unit_title': str,
+                'lecture': str (full lecture text),
+                'sentences': List[str] (all sentences),
+                'sentence_index': int (current sentence index),
+                'sentence_text': str (current sentence),
+                'progress': str (e.g., "3/10"),
+                'is_complete': bool
+            }
+        """
+        logger.info("=" * 60)
+        logger.info("AUTONOMOUS TEACHING SESSION STARTED (WITH HIGHLIGHTING)")
+        if self.voice_enabled:
+            logger.info("🔊 Voice output: ENABLED")
+        logger.info("=" * 60)
+        
+        total_units = len(self.curriculum)
+        
+        for i, unit in enumerate(self.curriculum, 1):
+            logger.info(f"\n📚 Teaching Unit {i}/{total_units}: {unit['title']}")
+            
+            # Generate lecture for this unit
+            lecture = self._teach_unit(unit, i, total_units)
+            
+            # Save lecture
+            self._save_lecture(unit, lecture, i)
+            
+            # Get sentences for highlighting
+            sentences = []
+            if self.tts_engine:
+                sentences = self.tts_engine.get_sentences(lecture)
+            
+            # Yield lesson start
+            yield {
+                'type': 'lesson_start',
+                'unit_number': i,
+                'unit_title': unit['title'],
+                'lecture': lecture,
+                'sentences': sentences,
+                'progress': f"{i}/{total_units}",
+                'is_complete': False
+            }
+            
+            # Speak the lesson with sentence-by-sentence callbacks
+            if self.voice_enabled and self.tts_engine:
+                try:
+                    logger.info(f"  🔊 Speaking lesson {i} with highlighting...")
+                    
+                    # Define callbacks for sentence highlighting
+                    def on_sentence_start(sentence_index, sentence_text):
+                        # This will be called in the TTS thread, but we can't yield here
+                        # Instead, we'll handle highlighting differently
+                        pass
+                    
+                    def on_sentence_end(sentence_index, sentence_text):
+                        pass
+                    
+                    # For now, we'll use the simpler approach of yielding before speaking
+                    # The UI will handle highlighting based on timing
+                    import time
+                    
+                    # Introduce the lesson
+                    time.sleep(1.0)
+                    
+                    # Speak each sentence and yield progress
+                    for idx, sentence in enumerate(sentences):
+                        if sentence.strip():
+                            # Yield sentence start (for bold highlighting)
+                            yield {
+                                'type': 'sentence_start',
+                                'unit_number': i,
+                                'unit_title': unit['title'],
+                                'lecture': lecture,
+                                'sentences': sentences,
+                                'sentence_index': idx,
+                                'sentence_text': sentence,
+                                'progress': f"{i}/{total_units}",
+                                'is_complete': False
+                            }
+                            
+                            # Small pause before speaking
+                            time.sleep(0.3)
+                            
+                            # Speak the sentence
+                            self.tts_engine.engine.say(sentence)
+                            self.tts_engine.engine.runAndWait()
+                            
+                            # Yield sentence end (to remove bold)
+                            yield {
+                                'type': 'sentence_end',
+                                'unit_number': i,
+                                'unit_title': unit['title'],
+                                'lecture': lecture,
+                                'sentences': sentences,
+                                'sentence_index': idx,
+                                'sentence_text': sentence,
+                                'progress': f"{i}/{total_units}",
+                                'is_complete': False
+                            }
+                            
+                            # Small pause between sentences
+                            time.sleep(0.2)
+                    
+                except Exception as e:
+                    logger.error(f"  ✗ Voice output failed: {e}")
+                    logger.info("  Continuing without voice...")
+            
+            # Yield lesson end
+            yield {
+                'type': 'lesson_end',
+                'unit_number': i,
+                'unit_title': unit['title'],
+                'lecture': lecture,
+                'sentences': sentences,
+                'progress': f"{i}/{total_units}",
+                'is_complete': i == total_units
+            }
+            
+            # Small delay between units
             if i < total_units:
                 time.sleep(1)
         
