@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 def main():
     print("=" * 70)
-    print("🎓 AI TEACHER VOICE DEMONSTRATION")
+    print(" AI TEACHER VOICE DEMONSTRATION")
     print("=" * 70)
     print()
     
@@ -50,7 +50,7 @@ Let's make learning interactive and fun together!"""
         
         print()
         print("=" * 70)
-        print("✅ DEMONSTRATION COMPLETE")
+        print(" DEMONSTRATION COMPLETE")
         print("=" * 70)
         print()
         print("The AI teacher can now:")

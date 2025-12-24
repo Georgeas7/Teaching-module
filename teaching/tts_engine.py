@@ -169,6 +169,41 @@ class TTSEngine:
         
         return sentences
     
+    def _split_into_paragraphs_and_sentences(self, text: str) -> List[tuple]:
+        """
+        Split text into paragraphs and sentences for expressive delivery.
+        
+        Returns list of tuples: (sentence, is_paragraph_end)
+        This allows for longer pauses between paragraphs.
+        
+        Args:
+            text: Text to split
+        
+        Returns:
+            List of (sentence, is_paragraph_end) tuples
+        """
+        # Remove "Lesson N" header if present
+        text = re.sub(r'^Lesson \d+\s*\n+', '', text)
+        
+        # Split into paragraphs (double newline or single newline)
+        paragraphs = re.split(r'\n\s*\n|\n', text)
+        
+        result = []
+        for para_idx, paragraph in enumerate(paragraphs):
+            if not paragraph.strip():
+                continue
+            
+            # Split paragraph into sentences
+            sentences = re.split(r'(?<=[.!?])\s+', paragraph)
+            
+            for sent_idx, sentence in enumerate(sentences):
+                if sentence.strip():
+                    # Mark last sentence of paragraph
+                    is_para_end = (sent_idx == len(sentences) - 1)
+                    result.append((sentence.strip(), is_para_end))
+        
+        return result
+    
     def speak_lesson(self, lesson_text: str, lesson_number: int):
         """
         Speak a complete lesson with proper introduction.
@@ -196,6 +231,115 @@ class TTSEngine:
             
         except Exception as e:
             logger.error(f"Failed to speak lesson: {e}")
+    
+    def speak_expressive_lecture(self, lesson_text: str, lesson_number: int):
+        """
+        Speak a lecture with expressive delivery and pacing markers.
+        
+        Features:
+        - Processes pacing markers: [PAUSE], [SHORT PAUSE], [EMPHASIS]
+        - Natural pauses between paragraphs
+        - Varied pacing for rhetorical questions
+        - Engaging, human-like delivery
+        
+        Args:
+            lesson_text: The lesson content to speak (with pacing markers)
+            lesson_number: The lesson number
+        """
+        logger.info(f"🎓 Starting expressive lecture: Lesson {lesson_number}")
+        
+        try:
+            import time
+            import re
+            
+            # Introduce the lesson with enthusiasm
+            intro = f"Lesson {lesson_number}."
+            self.engine.say(intro)
+            self.engine.runAndWait()
+            
+            # Pause before starting
+            time.sleep(1.0)
+            
+            # Remove "Lesson N" header if present
+            lesson_text = re.sub(r'^Lesson \d+\s*\n+', '', lesson_text)
+            
+            # Split by pacing markers and text
+            # This regex captures text and markers separately
+            parts = re.split(r'(\[PAUSE\]|\[SHORT PAUSE\]|\[EMPHASIS\])', lesson_text)
+            
+            logger.info(f"  🔊 Speaking classroom-length lecture with pacing markers...")
+            
+            current_text = ""
+            
+            for part in parts:
+                part = part.strip()
+                
+                if not part:
+                    continue
+                
+                # Handle pacing markers
+                if part == '[PAUSE]':
+                    # Speak accumulated text first
+                    if current_text:
+                        self.engine.say(current_text)
+                        self.engine.runAndWait()
+                        current_text = ""
+                    # Natural pause for thinking
+                    time.sleep(2.0)
+                    logger.debug("  [PAUSE - 2.0s]")
+                    
+                elif part == '[SHORT PAUSE]':
+                    # Speak accumulated text first
+                    if current_text:
+                        self.engine.say(current_text)
+                        self.engine.runAndWait()
+                        current_text = ""
+                    # Brief pause between ideas
+                    time.sleep(1.0)
+                    logger.debug("  [SHORT PAUSE - 1.0s]")
+                    
+                elif part == '[EMPHASIS]':
+                    # Speak accumulated text with emphasis
+                    if current_text:
+                        self.engine.say(current_text)
+                        self.engine.runAndWait()
+                        current_text = ""
+                    # Small pause before emphasized phrase
+                    time.sleep(0.3)
+                    logger.debug("  [EMPHASIS]")
+                    
+                else:
+                    # Regular text - split into sentences
+                    sentences = re.split(r'(?<=[.!?])\s+', part)
+                    
+                    for sentence in sentences:
+                        if not sentence.strip():
+                            continue
+                        
+                        # Detect rhetorical questions for special pacing
+                        is_question = '?' in sentence
+                        
+                        # Speak the sentence
+                        self.engine.say(sentence)
+                        self.engine.runAndWait()
+                        
+                        # Pause after sentence
+                        if is_question:
+                            # Longer pause after questions
+                            time.sleep(0.8)
+                        else:
+                            # Short pause between sentences
+                            time.sleep(0.4)
+            
+            # Speak any remaining text
+            if current_text:
+                self.engine.say(current_text)
+                self.engine.runAndWait()
+            
+            logger.info(f"✓ Completed expressive lecture: Lesson {lesson_number}")
+            
+        except Exception as e:
+            logger.error(f"Failed to deliver expressive lecture: {e}")
     
     def speak_lesson_with_callback(
         self,
@@ -266,14 +410,29 @@ class TTSEngine:
         Get the list of sentences from lesson text.
         
         This is useful for pre-rendering text with proper sentence boundaries.
+        Pacing markers are removed for clean display.
         
         Args:
             lesson_text: The lesson content
         
         Returns:
-            List of sentences
+            List of sentences (cleaned of pacing markers)
         """
-        return self._split_into_sentences(lesson_text)
+        sentences = self._split_into_sentences(lesson_text)
+        
+        # Remove pacing markers from each sentence for clean display
+        clean_sentences = []
+        for sentence in sentences:
+            # Remove markers
+            clean = re.sub(r'\[PAUSE\]', '', sentence)
+            clean = re.sub(r'\[SHORT PAUSE\]', '', clean)
+            clean = re.sub(r'\[EMPHASIS\]', '', clean)
+            # Clean up extra whitespace
+            clean = re.sub(r'\s+', ' ', clean).strip()
+            if clean:  # Only add non-empty sentences
+                clean_sentences.append(clean)
+        
+        return clean_sentences
     
     def set_rate(self, rate: int):
         """

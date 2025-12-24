@@ -145,20 +145,65 @@ class AutonomousTeacher:
         
         total_units = len(self.curriculum)
         
+        # Background preparation using threading
+        import threading
+        
+        next_lecture = None
+        next_lecture_thread = None
+        
+        def prepare_lecture(unit, unit_num, total_units):
+            """Background thread function to prepare next lecture"""
+            nonlocal next_lecture
+            logger.info(f"  🔄 Preparing Lesson {unit_num} in background...")
+            next_lecture = self._teach_unit(unit, unit_num, total_units)
+            logger.info(f"  ✓ Lesson {unit_num} prepared and ready")
+        
         for i, unit in enumerate(self.curriculum, 1):
             logger.info(f"\n📚 Teaching Unit {i}/{total_units}: {unit['title']}")
             
-            # Generate lecture for this unit
-            lecture = self._teach_unit(unit, i, total_units)
+            # If this is the first lesson, generate it now
+            if i == 1:
+                lecture = self._teach_unit(unit, i, total_units)
+                self._save_lecture(unit, lecture, i)
+                
+                # Start preparing next lesson in background (if exists)
+                if i < total_units:
+                    next_unit = self.curriculum[i]  # i+1 in 0-indexed
+                    next_lecture_thread = threading.Thread(
+                        target=prepare_lecture,
+                        args=(next_unit, i+1, total_units)
+                    )
+                    next_lecture_thread.start()
+                    logger.info(f"  🔄 Started background preparation of Lesson {i+1}")
+            else:
+                # Wait for background preparation to complete
+                if next_lecture_thread:
+                    logger.info(f"  ⏳ Waiting for Lesson {i} preparation to complete...")
+                    next_lecture_thread.join()
+                    logger.info(f"  ✓ Lesson {i} ready!")
+                
+                # Use the pre-prepared lecture
+                lecture = next_lecture
+                self._save_lecture(unit, lecture, i)
+                
+                # Start preparing next lesson in background (if exists)
+                if i < total_units:
+                    next_unit = self.curriculum[i]  # i+1 in 0-indexed
+                    next_lecture = None  # Reset
+                    next_lecture_thread = threading.Thread(
+                        target=prepare_lecture,
+                        args=(next_unit, i+1, total_units)
+                    )
+                    next_lecture_thread.start()
+                    logger.info(f"  🔄 Started background preparation of Lesson {i+1}")
             
-            # Save lecture
-            self._save_lecture(unit, lecture, i)
-            
-            # Speak the lesson if voice is enabled
+            # Speak the lesson if voice is enabled (CS50-style expressive delivery)
+            # While speaking, next lesson is being prepared in background!
             if self.voice_enabled and self.tts_engine:
                 try:
-                    logger.info(f"  🔊 Speaking lesson {i}...")
-                    self.tts_engine.speak_lesson(lecture, i)
+                    logger.info(f"  🔊 Speaking lesson {i} with expressive delivery...")
+                    logger.info(f"     (Lesson {i+1} preparing in background...)" if i < total_units else "")
+                    self.tts_engine.speak_expressive_lecture(lecture, i)
                 except Exception as e:
                     logger.error(f"  ✗ Voice output failed: {e}")
                     logger.info("  Continuing without voice...")
@@ -167,14 +212,14 @@ class AutonomousTeacher:
             yield {
                 'unit_number': i,
                 'unit_title': unit['title'],
-                'lecture': lecture,
+                'lecture': lecture,  # Raw lecture with markers (for TTS)
+                'lecture_display': self._clean_lecture_for_display(lecture),  # Clean lecture (for UI)
                 'progress': f"{i}/{total_units}",
                 'is_complete': i == total_units
             }
             
             # Small delay between units (optional, for pacing)
             if i < total_units:
-
                 time.sleep(1)
         
         self.teaching_complete = True
@@ -182,9 +227,38 @@ class AutonomousTeacher:
         logger.info("✅ AUTONOMOUS TEACHING SESSION COMPLETE")
         logger.info("=" * 60)
     
+    def _clean_lecture_for_display(self, lecture: str) -> str:
+        """
+        Remove pacing markers from lecture text for clean display.
+        
+        Markers like [PAUSE], [SHORT PAUSE], [EMPHASIS] are used internally
+        for TTS timing but should not be visible to students.
+        
+        Args:
+            lecture: Raw lecture text with pacing markers
+        
+        Returns:
+            Clean lecture text without markers
+        """
+        import re
+        
+        # Remove all bracketed markers
+        clean_text = re.sub(r'\[PAUSE\]', '', lecture)
+        clean_text = re.sub(r'\[SHORT PAUSE\]', '', clean_text)
+        clean_text = re.sub(r'\[EMPHASIS\]', '', clean_text)
+        
+        # Clean up extra whitespace that may result from marker removal
+        clean_text = re.sub(r'\s+', ' ', clean_text)  # Multiple spaces to single
+        clean_text = re.sub(r'\n\s+\n', '\n\n', clean_text)  # Clean paragraph breaks
+        
+        return clean_text.strip()
+    
     def teach_entire_curriculum_with_highlighting(self) -> Generator[Dict[str, any], None, None]:
         """
         Teach the entire curriculum with sentence-level highlighting support.
+        
+        OPTIMIZED: Generates NEXT lesson in background while speaking CURRENT lesson.
+        This eliminates lag between lessons.
         
         This method yields progress updates for each sentence, enabling
         synchronized bold highlighting in the UI.
@@ -203,6 +277,8 @@ class AutonomousTeacher:
                 'is_complete': bool
             }
         """
+        import threading
+        
         logger.info("=" * 60)
         logger.info("AUTONOMOUS TEACHING SESSION STARTED (WITH HIGHLIGHTING)")
         if self.voice_enabled:
@@ -211,14 +287,79 @@ class AutonomousTeacher:
         
         total_units = len(self.curriculum)
         
+        # Background generation state
+        next_lecture = None
+        next_lecture_ready = threading.Event()
+        generation_error = None
+        
+        def generate_next_lesson(unit, unit_num, total_units):
+            """Background thread function to generate next lesson"""
+            nonlocal next_lecture, generation_error
+            try:
+                logger.info(f"🧵 Background: Generating lesson {unit_num}")
+                next_lecture = self._teach_unit(unit, unit_num, total_units)
+                logger.info(f"✓ Background: Lesson {unit_num} cached")
+                next_lecture_ready.set()
+            except Exception as e:
+                logger.error(f"✗ Background generation failed for lesson {unit_num}: {e}")
+                generation_error = e
+                next_lecture_ready.set()
+        
         for i, unit in enumerate(self.curriculum, 1):
             logger.info(f"\n📚 Teaching Unit {i}/{total_units}: {unit['title']}")
             
-            # Generate lecture for this unit
-            lecture = self._teach_unit(unit, i, total_units)
+            # STEP 1: Get current lesson
+            if i == 1:
+                # First lesson - generate synchronously
+                lecture = self._teach_unit(unit, i, total_units)
+            else:
+                # Wait for background generation to complete
+                logger.info(f"📚 Loading cached lesson {i}")
+                next_lecture_ready.wait()
+                
+                if generation_error:
+                    logger.error(f"Using fallback for lesson {i} due to background error")
+                    lecture = self._teach_unit(unit, i, total_units)
+                    generation_error = None
+                else:
+                    lecture = next_lecture
+                
+                # Reset for next iteration
+                next_lecture = None
+                next_lecture_ready.clear()
             
             # Save lecture
             self._save_lecture(unit, lecture, i)
+            
+            # STEP 2: Start background generation of NEXT lesson (if exists)
+            if i < total_units:
+                next_unit = self.curriculum[i]  # i+1 in 0-indexed
+                
+                # Check if next lesson is already cached
+                cache_file = self.cache_dir / f"lesson_{i+1}.txt"
+                if not cache_file.exists():
+                    # Start background thread to generate next lesson
+                    bg_thread = threading.Thread(
+                        target=generate_next_lesson,
+                        args=(next_unit, i+1, total_units),
+                        daemon=True
+                    )
+                    bg_thread.start()
+                else:
+                    # Next lesson already cached - load it in background
+                    def load_cached():
+                        nonlocal next_lecture
+                        try:
+                            next_lecture = cache_file.read_text(encoding='utf-8')
+                            logger.info(f"📚 Loading cached lesson {i+1}")
+                            next_lecture_ready.set()
+                        except Exception as e:
+                            logger.error(f"Failed to load cache: {e}")
+                            generation_error = e
+                            next_lecture_ready.set()
+                    
+                    bg_thread = threading.Thread(target=load_cached, daemon=True)
+                    bg_thread.start()
             
             # Get sentences for highlighting
             sentences = []
@@ -230,16 +371,20 @@ class AutonomousTeacher:
                 'type': 'lesson_start',
                 'unit_number': i,
                 'unit_title': unit['title'],
-                'lecture': lecture,
+                'lecture': lecture,  # Raw lecture with markers (for TTS)
+                'lecture_display': self._clean_lecture_for_display(lecture),  # Clean lecture (for UI)
                 'sentences': sentences,
                 'progress': f"{i}/{total_units}",
                 'is_complete': False
             }
             
-            # Speak the lesson with sentence-by-sentence callbacks
+            # STEP 3: Speak the lesson (while next lesson generates in background!)
             if self.voice_enabled and self.tts_engine:
                 try:
-                    logger.info(f"  🔊 Speaking lesson {i} with highlighting...")
+                    if i < total_units:
+                        logger.info(f"🔊 Speaking lesson {i} (background generation running)")
+                    else:
+                        logger.info(f"🔊 Speaking lesson {i} with highlighting...")
                     
                     # Define callbacks for sentence highlighting
                     def on_sentence_start(sentence_index, sentence_text):
@@ -434,10 +579,13 @@ class AutonomousTeacher:
         total_units: int
     ) -> str:
         """
-        Generate a human-like teacher lecture using Ollama.
+        Generate a classroom-length spoken lecture script using Ollama.
+        
+        TARGET: 5-8 minute lecture (600-900 words)
+        FORMAT: Spoken lecture script with pacing markers
         
         This is the CORE of autonomous teaching.
-        The prompt ensures natural, conversational, teacher-like speech.
+        The prompt ensures natural, expressive, classroom-length lectures.
         
         CLEAN OUTPUT FORMAT:
         - Lesson numbering controlled by code, NOT LLM
@@ -457,30 +605,89 @@ class AutonomousTeacher:
         Returns:
             Generated lecture text (or friendly error message if timeout)
         """
-        # Simplified prompt - LLM outputs ONLY teaching content
-        prompt = f"""You are a classroom teacher. Teach this topic briefly and clearly.
+        # CLASSROOM-LENGTH SPOKEN LECTURE SCRIPT PROMPT
+        prompt = f"""You are a passionate classroom teacher delivering a full lecture session.
+Create a SPOKEN LECTURE SCRIPT for a 5-8 minute classroom lecture.
 
 TOPIC: {topic}
 
 TEXTBOOK CONTENT:
 {context}
 
-INSTRUCTIONS:
-1. Speak like a real teacher (use "we", "let's", "today")
-2. Be warm and encouraging
-3. Explain step-by-step clearly
-4. Use ONLY the textbook content above
-5. Keep it conversational, not bullet points
-6. Aim for 200-300 words (brief but complete)
-7. DO NOT include any headers, lesson numbers, or separators
-8. Output ONLY the teaching content
+CRITICAL LENGTH REQUIREMENT:
+- Target: 600-900 words (5-8 minutes of speaking)
+- This is a FULL classroom lecture, NOT a summary
+- Do NOT make it too short (avoid bullet points)
+- Do NOT make it excessively long (stay focused)
 
-STRUCTURE:
-1. Brief introduction (1-2 sentences)
-2. Main explanation (2-3 paragraphs)
-3. Quick recap (1-2 sentences)
+SPOKEN LECTURE SCRIPT FORMAT:
+Write as a SPOKEN script with natural breaks and pacing markers:
 
-Now, teach this lesson:"""
+Use these markers:
+[PAUSE] - Natural pause for thinking (2-3 seconds)
+[SHORT PAUSE] - Brief pause between ideas (1 second)
+[EMPHASIS] - Emphasize this phrase
+
+Example format:
+"Good morning, class! [SHORT PAUSE]
+
+Today, we're going to explore something fascinating. [PAUSE]
+
+Now, here's the key question: why does this matter? [PAUSE]
+
+Let me explain. [SHORT PAUSE] First, notice that..."
+
+TEACHING STYLE (CS50-INSPIRED):
+1. Be EXPRESSIVE and PASSIONATE
+2. Use rhetorical questions (no answers required):
+   - "Now, why does this matter?"
+   - "What's really happening here?"
+   - "You might be wondering..."
+3. Explain WHY concepts matter, not just WHAT they are
+4. Anticipate confusion briefly, then clarify
+5. Use conversational language: "we", "let's", "notice that"
+6. Build excitement and curiosity
+7. Make real-world connections
+
+LECTURE STRUCTURE (ESSENTIAL):
+1. OPENING (100-150 words):
+   - Grab attention with a question or interesting fact
+   - Preview what we'll learn today
+   - Build curiosity
+
+2. MAIN EXPLANATION (350-550 words):
+   - Break into 3-4 key ideas
+   - Explain each step-by-step
+   - Use [PAUSE] after important points
+   - Use [SHORT PAUSE] between ideas
+   - Use [EMPHASIS] for key terms
+   - Include rhetorical questions
+   - Anticipate and address confusion
+
+3. CONCLUSION (150-200 words):
+   - Recap the key insights
+   - Explain why this matters
+   - Connect to bigger picture
+   - End with forward-looking statement
+
+PERFORMANCE RULES (CRITICAL):
+- Focus on ESSENTIAL concepts only
+- Do NOT try to explain every detail
+- Prefer clarity over completeness
+- Avoid rambling or repetition
+- Stay within 600-900 words
+
+CRITICAL RULES:
+- DO NOT ask students to respond or answer
+- DO NOT wait for input
+- Teaching must be CONTINUOUS and AUTONOMOUS
+- Use ONLY the textbook content above
+- Target: 600-900 words (count carefully!)
+- DO NOT include headers, lesson numbers, or separators
+- Output ONLY the spoken lecture script
+- Include pacing markers: [PAUSE], [SHORT PAUSE], [EMPHASIS]
+
+Now, deliver this classroom-length lecture script:"""
 
         try:
             # Generate with Ollama

@@ -23,10 +23,14 @@ TEACHING MODES:
 
 import logging
 import os
-import hashlib
 import requests
+import time
+import threading
 from pathlib import Path
 from typing import Optional, List, Tuple, Dict, Any
+
+# Global lock for Ollama API calls (ensures only one generation at a time)
+_ollama_lock = threading.Lock()
 
 # Configure logging
 logging.basicConfig(
@@ -42,6 +46,8 @@ def generate_with_ollama(prompt: str, model: str = "mistral", max_retries: int =
     
     This function sends a prompt to the Ollama service running locally
     and returns the generated response. Includes retry logic for timeouts.
+    
+    THREAD-SAFE: Uses global lock to ensure only one Ollama call at a time.
     
     Args:
         prompt: The input prompt for text generation
@@ -60,53 +66,55 @@ def generate_with_ollama(prompt: str, model: str = "mistral", max_retries: int =
     """
     ollama_url = "http://localhost:11434/api/generate"
     
-    for attempt in range(max_retries + 1):
-        try:
-            if attempt > 0:
-                logger.info(f"Retry attempt {attempt}/{max_retries}...")
-            else:
-                logger.info(f"Sending request to Ollama (model: {model})")
-            
-            response = requests.post(
-                ollama_url,
-                json={
-                    "model": model,
-                    "prompt": prompt,
-                    "stream": False
-                },
-                timeout=180  # Increased to 180 seconds for longer generations
-            )
-            
-            # Check if request was successful
-            if response.status_code == 200:
-                result = response.json()
-                generated_text = result.get("response", "")
-                logger.info(f"✓ Ollama generation successful ({len(generated_text)} chars)")
-                return generated_text
-            else:
-                error_msg = f"Ollama API error: {response.status_code} - {response.text}"
-                logger.error(error_msg)
-                raise Exception(error_msg)
+    # Acquire lock to ensure only ONE Ollama generation at a time
+    with _ollama_lock:
+        for attempt in range(max_retries + 1):
+            try:
+                if attempt > 0:
+                    logger.info(f"Retry attempt {attempt}/{max_retries}...")
+                else:
+                    logger.info(f"Sending request to Ollama (model: {model})")
                 
-        except requests.exceptions.ConnectionError:
-            error_msg = "Ollama service is not running. Please start Ollama."
-            logger.error(error_msg)
-            raise Exception(error_msg)
-        except requests.exceptions.Timeout:
-            if attempt < max_retries:
-                logger.warning(f"Ollama request timed out. Retrying... ({attempt + 1}/{max_retries})")
-                continue
-            else:
-                error_msg = "Ollama request timed out after multiple attempts. The content may be too large."
+                response = requests.post(
+                    ollama_url,
+                    json={
+                        "model": model,
+                        "prompt": prompt,
+                        "stream": False
+                    },
+                    timeout=180  # Increased to 180 seconds for longer generations
+                )
+                
+                # Check if request was successful
+                if response.status_code == 200:
+                    result = response.json()
+                    generated_text = result.get("response", "")
+                    logger.info(f"✓ Ollama generation successful ({len(generated_text)} chars)")
+                    return generated_text
+                else:
+                    error_msg = f"Ollama API error: {response.status_code} - {response.text}"
+                    logger.error(error_msg)
+                    raise Exception(error_msg)
+                    
+            except requests.exceptions.ConnectionError:
+                error_msg = "Ollama service is not running. Please start Ollama."
                 logger.error(error_msg)
                 raise Exception(error_msg)
-        except Exception as e:
-            error_msg = f"Ollama generation failed: {str(e)}"
-            logger.error(error_msg)
-            raise Exception(error_msg)
-    
-    # Should not reach here, but just in case
-    raise Exception("Ollama generation failed after all retry attempts")
+            except requests.exceptions.Timeout:
+                if attempt < max_retries:
+                    logger.warning(f"Ollama request timed out. Retrying... ({attempt + 1}/{max_retries})")
+                    continue
+                else:
+                    error_msg = "Ollama request timed out after multiple attempts. The content may be too large."
+                    logger.error(error_msg)
+                    raise Exception(error_msg)
+            except Exception as e:
+                error_msg = f"Ollama generation failed: {str(e)}"
+                logger.error(error_msg)
+                raise Exception(error_msg)
+        
+        # Should not reach here, but just in case
+        raise Exception("Ollama generation failed after all retry attempts")
 
 
 class RAGTeachingEngine:
