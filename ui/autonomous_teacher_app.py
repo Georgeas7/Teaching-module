@@ -1,5 +1,5 @@
 """
-Autonomous AI Teacher Web Interface
+Senku – Autonomous AI Teacher Web Interface
 
 A FULLY AUTONOMOUS AI TEACHER that teaches entire textbooks end-to-end.
 
@@ -8,7 +8,7 @@ Features:
 - Automatically extracts curriculum
 - Teaches chapter-by-chapter without user input
 - Human-like teacher speech
-- Works completely offline with Ollama
+- Powered by advanced AI
 """
 
 import streamlit as st
@@ -70,8 +70,8 @@ def _render_lesson_with_bold(sentences: list, bold_index: int, lesson_number: in
 
 # Page Config
 st.set_page_config(
-    page_title="Autonomous AI Teacher",
-    page_icon="🤖",
+    page_title="Senku – Autonomous AI Teacher",
+    page_icon="🧠",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -105,18 +105,18 @@ with st.sidebar:
     
     st.divider()
     
-    # Ollama Status
-    st.subheader("🦙 Ollama Status")
+    # Senku Status
+    st.subheader("🧠 Senku Status")
     try:
         import requests
         response = requests.get("http://localhost:11434/api/tags", timeout=2)
         if response.status_code == 200:
-            st.success("✅ Ollama is running")
+            st.success("✅ Senku is ready")
         else:
-            st.error("❌ Ollama error")
+            st.error("❌ Senku error")
     except:
-        st.error("❌ Ollama not running")
-        st.info("Start Ollama: `ollama serve`")
+        st.error("❌ Senku is not running")
+        st.info("Start backend service: `ollama serve`")
     
     st.divider()
     
@@ -154,8 +154,8 @@ with st.sidebar:
     )
 
 # --- Main Area ---
-st.title("🤖 Autonomous AI Teacher")
-st.markdown("Upload a textbook and watch the AI teach the entire content automatically!")
+st.title("🧠 Senku – Autonomous AI Teacher")
+st.markdown("Upload a textbook and watch Senku teach the entire content automatically!")
 
 # Tabs
 tab1, tab2, tab3 = st.tabs(["📚 Upload Textbook", "📋 Curriculum", "🎓 Autonomous Teaching"])
@@ -229,7 +229,7 @@ with tab1:
                         st.session_state.chunks = chunks
                         
                         # Generate embeddings
-                        st.write("🧠 Generating embeddings (Gemini - ONE TIME)...")
+                        st.write("🧠 Generating embeddings...")
                         generator = EmbeddingGenerator(provider="gemini")
                         embeddings = generator.generate_embeddings_batch(chunks)
                         
@@ -412,4 +412,4 @@ with tab3:
 
 # Footer
 st.markdown("---")
-st.markdown("🤖 Autonomous AI Teacher | Powered by Ollama & ChromaDB | Fully Offline")
+st.markdown("🧠 Senku – Autonomous AI Teacher")

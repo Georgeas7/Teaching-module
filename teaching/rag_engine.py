@@ -73,7 +73,7 @@ def generate_with_ollama(prompt: str, model: str = "mistral", max_retries: int =
                 if attempt > 0:
                     logger.info(f"Retry attempt {attempt}/{max_retries}...")
                 else:
-                    logger.info(f"Sending request to Ollama (model: {model})")
+                    logger.info(f"Generating lecture using Senku...")
                 
                 response = requests.post(
                     ollama_url,
@@ -89,7 +89,7 @@ def generate_with_ollama(prompt: str, model: str = "mistral", max_retries: int =
                 if response.status_code == 200:
                     result = response.json()
                     generated_text = result.get("response", "")
-                    logger.info(f"✓ Ollama generation successful ({len(generated_text)} chars)")
+                    logger.info(f"✓ Lecture generated successfully ({len(generated_text)} chars)")
                     return generated_text
                 else:
                     error_msg = f"Ollama API error: {response.status_code} - {response.text}"
@@ -97,24 +97,24 @@ def generate_with_ollama(prompt: str, model: str = "mistral", max_retries: int =
                     raise Exception(error_msg)
                     
             except requests.exceptions.ConnectionError:
-                error_msg = "Ollama service is not running. Please start Ollama."
+                error_msg = "Senku backend service is not running. Please start the service."
                 logger.error(error_msg)
                 raise Exception(error_msg)
             except requests.exceptions.Timeout:
                 if attempt < max_retries:
-                    logger.warning(f"Ollama request timed out. Retrying... ({attempt + 1}/{max_retries})")
+                    logger.warning(f"Senku is taking longer than expected. Retrying... ({attempt + 1}/{max_retries})")
                     continue
                 else:
-                    error_msg = "Ollama request timed out after multiple attempts. The content may be too large."
+                    error_msg = "Senku is taking longer to prepare the lesson. The content may be complex."
                     logger.error(error_msg)
                     raise Exception(error_msg)
             except Exception as e:
-                error_msg = f"Ollama generation failed: {str(e)}"
+                error_msg = f"Lecture generation failed: {str(e)}"
                 logger.error(error_msg)
                 raise Exception(error_msg)
         
         # Should not reach here, but just in case
-        raise Exception("Ollama generation failed after all retry attempts")
+        raise Exception("Lecture generation failed after all retry attempts")
 
 
 class RAGTeachingEngine:

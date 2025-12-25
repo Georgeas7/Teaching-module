@@ -700,7 +700,7 @@ Now, deliver this classroom-length lecture script:"""
             
         except Exception as e:
             # Graceful error handling - return friendly teacher message
-            logger.warning(f"Ollama generation failed for '{topic}': {e}")
+            logger.warning(f"Lecture generation failed for '{topic}': {e}")
             logger.info("  Generating friendly error message and continuing...")
             
             return self._generate_timeout_message(topic, unit_num, total_units)

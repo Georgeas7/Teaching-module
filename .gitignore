@@ -34,11 +34,17 @@ wheels/
 *.swo
 *~
 
-# Data and databases
+# Data and databases (runtime generated)
 data/
 *.db
 *.sqlite
 chroma_db/
+
+# Generated lectures (runtime)
+lectures/
+
+# Documentation (optional - uncomment to ignore)
+docs/
 
 # Logs
 *.log
@@ -57,3 +63,14 @@ models/
 *.bin
 *.pt
 *.pth
+
+# Development artifacts (prevent future clutter)
+test_*.py
+demo_*.py
+*_SUMMARY.md
+*_IMPLEMENTATION.md
+*_GUIDE.md
+BUGFIX_*.md
+PHASE_*.md
+cleanup_*.py
+CLEANUP_*.md
