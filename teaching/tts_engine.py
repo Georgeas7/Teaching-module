@@ -1,11 +1,11 @@
 """
 Text-to-Speech Engine for AI Teacher
 
-Provides offline voice synthesis for autonomous teaching.
-Uses pyttsx3 for cross-platform, offline TTS.
+Provides voice synthesis for autonomous teaching.
+Uses Inworld API for high-quality, natural-sounding TTS.
 
 Features:
-- Offline TTS (no internet required)
+- Natural-sounding AI voice (Inworld API)
 - Sentence-by-sentence speech
 - Teacher-like voice settings
 - Adjustable speech rate for clarity
@@ -15,7 +15,16 @@ Features:
 import logging
 import re
 from typing import Optional, List
-import pyttsx3
+import requests
+import base64
+import os
+from pathlib import Path
+import tempfile
+import pygame
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
 
 # Configure logging
 logging.basicConfig(
@@ -37,7 +46,8 @@ class TTSEngine:
         self,
         rate: int = 150,
         volume: float = 0.9,
-        voice_gender: str = "female"
+        voice_gender: str = "female",
+        pdf_hash: Optional[str] = None
     ):
         """
         Initialize the TTS Engine.
@@ -46,71 +56,121 @@ class TTSEngine:
             rate: Speech rate (words per minute). Default 150 (slower for clarity)
             volume: Volume level (0.0 to 1.0). Default 0.9
             voice_gender: Preferred voice gender ("female" or "male")
+            pdf_hash: Optional PDF hash to organize audio cache by document
         """
         self.rate = rate
         self.volume = volume
         self.voice_gender = voice_gender
-        self.engine = None
         
-        # Initialize engine
-        self._initialize_engine()
+        # Inworld API settings
+        self.api_key = os.getenv('INWORLD_API_KEY')
+        self.api_url = "https://api.inworld.ai/tts/v1/voice"
+        
+        # Voice ID - Using Ronald voice
+        self.voice_id = "Ronald"
+        self.model_id = "inworld-tts-1"
+        
+        # Permanent audio cache directory (to save Inworld API calls)
+        # Organize by PDF hash to match lecture caching structure
+        self.pdf_hash = pdf_hash
+        
+        if pdf_hash:
+            # PDF-specific cache: data/audio_cache/{pdf_hash}/
+            self.cache_dir = Path(__file__).parent.parent / "data" / "audio_cache" / pdf_hash
+            logger.info(f"Audio cache directory (PDF-specific): {self.cache_dir}")
+        else:
+            # Global cache: data/audio_cache/global/
+            self.cache_dir = Path(__file__).parent.parent / "data" / "audio_cache" / "global"
+            logger.info(f"Audio cache directory (global): {self.cache_dir}")
+        
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Initialize pygame mixer for audio playback
+        self._initialize_audio()
         
         logger.info(
             f"TTSEngine initialized: rate={rate}, volume={volume}, "
-            f"voice={voice_gender}"
+            f"voice={voice_gender}, voice_id={self.voice_id}"
         )
     
-    def _initialize_engine(self):
-        """Initialize pyttsx3 engine with teacher-optimized settings."""
+    def _initialize_audio(self):
+        """Initialize pygame mixer for audio playback."""
         try:
-            self.engine = pyttsx3.init()
-            
-            # Set speech rate (slower for classroom clarity)
-            self.engine.setProperty('rate', self.rate)
-            
-            # Set volume
-            self.engine.setProperty('volume', self.volume)
-            
-            # Select voice based on gender preference
-            self._set_voice()
-            
-            logger.info("✓ TTS engine initialized successfully")
+            pygame.mixer.init()
+            pygame.mixer.music.set_volume(self.volume)
+            logger.info("✓ Audio playback engine initialized successfully")
             
         except Exception as e:
-            logger.error(f"Failed to initialize TTS engine: {e}")
+            logger.error(f"Failed to initialize audio engine: {e}")
             raise
     
-    def _set_voice(self):
-        """Set voice based on gender preference."""
+    def _generate_audio(self, text: str) -> Optional[Path]:
+        """
+        Generate audio from text using Inworld API.
+        
+        Uses intelligent caching to avoid redundant API calls:
+        - Checks cache first before making API request
+        - Saves new audio to permanent cache
+        - Returns cached audio if available
+        
+        Args:
+            text: Text to convert to speech
+        
+        Returns:
+            Path to audio file (cached or newly generated), or None if failed
+        """
+        if not text or not text.strip():
+            logger.warning("Empty text provided for audio generation")
+            return None
+        
+        # Generate a hash for this text to use as filename
+        import hashlib
+        text_hash = hashlib.md5(text.encode('utf-8')).hexdigest()
+        audio_file = self.cache_dir / f"tts_{text_hash}.mp3"
+        
+        # Check if audio is already cached
+        if audio_file.exists():
+            logger.debug(f"✓ Using cached audio: {audio_file.name}")
+            return audio_file
+        
+        # Audio not cached, generate from Inworld API
+        if not self.api_key:
+            logger.error("INWORLD_API_KEY not found in environment variables")
+            return None
+        
         try:
-            voices = self.engine.getProperty('voices')
+            headers = {
+                "Authorization": f"Basic {self.api_key}",
+                "Content-Type": "application/json"
+            }
             
-            if not voices:
-                logger.warning("No voices available")
-                return
+            payload = {
+                "text": text,
+                "voiceId": self.voice_id,
+                "modelId": self.model_id
+            }
             
-            # Try to find a voice matching the gender preference
-            selected_voice = None
+            logger.debug(f"🌐 Fetching audio from Inworld API: {text[:50]}...")
             
-            for voice in voices:
-                voice_name = voice.name.lower()
-                
-                if self.voice_gender == "female" and "female" in voice_name:
-                    selected_voice = voice.id
-                    break
-                elif self.voice_gender == "male" and "male" in voice_name:
-                    selected_voice = voice.id
-                    break
+            response = requests.post(self.api_url, json=payload, headers=headers)
+            response.raise_for_status()
             
-            # Fallback: use first available voice
-            if not selected_voice:
-                selected_voice = voices[0].id
-                logger.info(f"Using default voice: {voices[0].name}")
+            result = response.json()
+            audio_content = base64.b64decode(result['audioContent'])
             
-            self.engine.setProperty('voice', selected_voice)
+            # Save to permanent cache
+            with open(audio_file, "wb") as f:
+                f.write(audio_content)
             
+            logger.info(f"✓ Audio cached: {audio_file.name} ({len(audio_content)} bytes)")
+            return audio_file
+            
+        except requests.exceptions.RequestException as e:
+            logger.error(f"Inworld API request failed: {e}")
+            return None
         except Exception as e:
-            logger.warning(f"Could not set voice preference: {e}")
+            logger.error(f"Audio generation failed: {e}")
+            return None
     
     def speak_text(self, text: str, sentence_by_sentence: bool = True):
         """
@@ -134,13 +194,34 @@ class TTSEngine:
                 for i, sentence in enumerate(sentences, 1):
                     if sentence.strip():
                         logger.debug(f"  Speaking sentence {i}/{len(sentences)}")
-                        self.engine.say(sentence)
-                        self.engine.runAndWait()
+                        
+                        # Generate audio for this sentence
+                        audio_file = self._generate_audio(sentence)
+                        
+                        if audio_file:
+                            # Play the audio
+                            pygame.mixer.music.load(str(audio_file))
+                            pygame.mixer.music.play()
+                            
+                            # Wait for playback to finish
+                            while pygame.mixer.music.get_busy():
+                                pygame.time.Clock().tick(10)
+                            
+                            # Small pause between sentences
+                            pygame.time.wait(200)
             else:
                 # Speak entire text at once
                 logger.info("🔊 Speaking text...")
-                self.engine.say(text)
-                self.engine.runAndWait()
+                
+                audio_file = self._generate_audio(text)
+                
+                if audio_file:
+                    pygame.mixer.music.load(str(audio_file))
+                    pygame.mixer.music.play()
+                    
+                    # Wait for playback to finish
+                    while pygame.mixer.music.get_busy():
+                        pygame.time.Clock().tick(10)
             
             logger.info("✓ Speech completed")
             
@@ -204,28 +285,152 @@ class TTSEngine:
         
         return result
     
+    def generate_lesson_audio(self, lesson_text: str, lesson_number: int) -> Optional[Path]:
+        """
+        Generate complete audio file for an entire lesson.
+        
+        Creates a single audio file containing the full lesson, organized by lesson number:
+        data/audio_cache/{pdf_hash}/lesson_{N}/audio.mp3
+        
+        This is more efficient than generating individual sentence audio files.
+        
+        Args:
+            lesson_text: Complete lesson text
+            lesson_number: Lesson number (1-indexed)
+        
+        Returns:
+            Path to lesson audio file, or None if failed
+        """
+        # Create lesson-specific directory
+        lesson_dir = self.cache_dir / f"lesson_{lesson_number}"
+        lesson_dir.mkdir(parents=True, exist_ok=True)
+        
+        audio_file = lesson_dir / "audio.mp3"
+        
+        # Check if lesson audio already cached
+        if audio_file.exists():
+            logger.info(f"✓ Using cached lesson audio: lesson_{lesson_number}/audio.mp3")
+            return audio_file
+        
+        # Generate audio for complete lesson
+        logger.info(f"🌐 Generating audio for Lesson {lesson_number} from Inworld API...")
+        
+        if not self.api_key:
+            logger.error("INWORLD_API_KEY not found in environment variables")
+            return None
+        
+        try:
+            # Clean lesson text (remove markers for API)
+            clean_text = self._clean_text_for_tts(lesson_text)
+            
+            headers = {
+                "Authorization": f"Basic {self.api_key}",
+                "Content-Type": "application/json"
+            }
+            
+            payload = {
+                "text": clean_text,
+                "voiceId": self.voice_id,
+                "modelId": self.model_id
+            }
+            
+            response = requests.post(self.api_url, json=payload, headers=headers)
+            response.raise_for_status()
+            
+            result = response.json()
+            audio_content = base64.b64decode(result['audioContent'])
+            
+            # Save to lesson-specific cache
+            with open(audio_file, "wb") as f:
+                f.write(audio_content)
+            
+            logger.info(f"✓ Lesson audio cached: lesson_{lesson_number}/audio.mp3 ({len(audio_content)} bytes)")
+            return audio_file
+            
+        except requests.exceptions.RequestException as e:
+            logger.error(f"Inworld API request failed for lesson {lesson_number}: {e}")
+            return None
+        except Exception as e:
+            logger.error(f"Failed to generate lesson audio: {e}")
+            return None
+    
+    def _clean_text_for_tts(self, text: str) -> str:
+        """
+        Clean text for TTS API by removing pacing markers and visual references.
+        
+        Removes:
+        - Pacing markers (converted to natural pauses)
+        - Figure/table references (not relevant for audio)
+        - Metadata markers
+        - Lesson headers
+        
+        Args:
+            text: Raw lesson text with markers
+        
+        Returns:
+            Clean text suitable for TTS
+        """
+        # Remove pacing markers (convert to natural pauses)
+        clean = re.sub(r'\[PAUSE\]', '. ', text, flags=re.IGNORECASE)
+        clean = re.sub(r'\[SHORT PAUSE\]', ', ', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\[EMPHASIS\]', '', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\[END OF LECTURE\]', '', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\[.*?\]', '', clean)  # Remove any remaining bracketed content
+        
+        # Remove figure references (not relevant for audio)
+        clean = re.sub(r'\s*(?:see\s+)?\(?\s*[Ff]ig(?:ure)?\.?\s+\d+(?:\.\d+)?\s*\)?\s*', ' ', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\s*(?:as\s+shown\s+in\s+)?[Ff]ig(?:ure)?\.?\s+\d+(?:\.\d+)?\s*', ' ', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\s*(?:refer\s+to\s+)?[Ff]ig(?:ure)?\.?\s+\d+(?:\.\d+)?\s*', ' ', clean, flags=re.IGNORECASE)
+        
+        # Remove table references
+        clean = re.sub(r'\s*\(?\s*(?:see\s+)?[Tt]able\.?\s+\d+(?:\.\d+)?\s*\)?\s*', ' ', clean)
+        clean = re.sub(r'\s*(?:as\s+shown\s+in\s+)?[Tt]able\.?\s+\d+(?:\.\d+)?\s*', ' ', clean)
+        
+        # Remove generic image/diagram references
+        clean = re.sub(r'(?:as\s+shown\s+in\s+the\s+)(?:image|diagram|illustration|chart|graph)', '', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'(?:refer\s+to\s+the\s+)(?:image|diagram|illustration|chart|graph)', '', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'(?:see\s+the\s+)(?:image|diagram|illustration|chart|graph)\s+(?:above|below)', '', clean, flags=re.IGNORECASE)
+        
+        # Remove "Lesson N" header
+        clean = re.sub(r'^Lesson \d+\s*\n+', '', clean)
+        
+        # Clean up extra whitespace and punctuation issues
+        clean = re.sub(r'\s+', ' ', clean)
+        clean = re.sub(r'\s+([.,;:!?])', r'\1', clean)
+        clean = re.sub(r'\s+\.', '.', clean)
+        clean = re.sub(r'\s+,', ',', clean)
+        clean = re.sub(r'\n\s+\n', '\n\n', clean)
+        
+        return clean.strip()
+    
     def speak_lesson(self, lesson_text: str, lesson_number: int):
         """
-        Speak a complete lesson with proper introduction.
+        Speak a complete lesson using cached lesson audio.
+        
+        Uses lesson-level caching: generates/loads a single audio file for the entire lesson.
+        This is more efficient than sentence-by-sentence generation.
         
         Args:
             lesson_text: The lesson content to speak
             lesson_number: The lesson number
         """
-        logger.info(f"🎓 Starting to speak Lesson {lesson_number}")
+        logger.info(f"🎓 Speaking Lesson {lesson_number}")
         
         try:
-            # Introduce the lesson
-            intro = f"Lesson {lesson_number}."
-            self.engine.say(intro)
-            self.engine.runAndWait()
+            # Generate or load complete lesson audio
+            audio_file = self.generate_lesson_audio(lesson_text, lesson_number)
             
-            # Small pause after introduction
-            import time
-            time.sleep(0.5)
+            if not audio_file:
+                logger.error(f"Failed to get audio for lesson {lesson_number}")
+                return
             
-            # Speak the lesson content
-            self.speak_text(lesson_text, sentence_by_sentence=True)
+            # Play the complete lesson audio
+            pygame.mixer.music.load(str(audio_file))
+            pygame.mixer.music.play()
+            
+            # Wait for playback to finish
+            while pygame.mixer.music.get_busy():
+                pygame.time.Clock().tick(10)
             
             logger.info(f"✓ Completed speaking Lesson {lesson_number}")
             
@@ -234,112 +439,20 @@ class TTSEngine:
     
     def speak_expressive_lecture(self, lesson_text: str, lesson_number: int):
         """
-        Speak a lecture with expressive delivery and pacing markers.
+        Speak a lecture using cached lesson audio.
         
-        Features:
-        - Processes pacing markers: [PAUSE], [SHORT PAUSE], [EMPHASIS]
-        - Natural pauses between paragraphs
-        - Varied pacing for rhetorical questions
-        - Engaging, human-like delivery
+        Now uses lesson-level caching for efficiency.
+        The Inworld API handles natural delivery, so we don't need
+        to process pacing markers manually.
         
         Args:
             lesson_text: The lesson content to speak (with pacing markers)
             lesson_number: The lesson number
         """
-        logger.info(f"🎓 Starting expressive lecture: Lesson {lesson_number}")
+        logger.info(f"🎓 Speaking expressive lecture: Lesson {lesson_number}")
         
-        try:
-            import time
-            import re
-            
-            # Introduce the lesson with enthusiasm
-            intro = f"Lesson {lesson_number}."
-            self.engine.say(intro)
-            self.engine.runAndWait()
-            
-            # Pause before starting
-            time.sleep(1.0)
-            
-            # Remove "Lesson N" header if present
-            lesson_text = re.sub(r'^Lesson \d+\s*\n+', '', lesson_text)
-            
-            # Split by pacing markers and text
-            # This regex captures text and markers separately
-            parts = re.split(r'(\[PAUSE\]|\[SHORT PAUSE\]|\[EMPHASIS\])', lesson_text)
-            
-            logger.info(f"  🔊 Speaking classroom-length lecture with pacing markers...")
-            
-            current_text = ""
-            
-            for part in parts:
-                part = part.strip()
-                
-                if not part:
-                    continue
-                
-                # Handle pacing markers
-                if part == '[PAUSE]':
-                    # Speak accumulated text first
-                    if current_text:
-                        self.engine.say(current_text)
-                        self.engine.runAndWait()
-                        current_text = ""
-                    # Natural pause for thinking
-                    time.sleep(2.0)
-                    logger.debug("  [PAUSE - 2.0s]")
-                    
-                elif part == '[SHORT PAUSE]':
-                    # Speak accumulated text first
-                    if current_text:
-                        self.engine.say(current_text)
-                        self.engine.runAndWait()
-                        current_text = ""
-                    # Brief pause between ideas
-                    time.sleep(1.0)
-                    logger.debug("  [SHORT PAUSE - 1.0s]")
-                    
-                elif part == '[EMPHASIS]':
-                    # Speak accumulated text with emphasis
-                    if current_text:
-                        self.engine.say(current_text)
-                        self.engine.runAndWait()
-                        current_text = ""
-                    # Small pause before emphasized phrase
-                    time.sleep(0.3)
-                    logger.debug("  [EMPHASIS]")
-                    
-                else:
-                    # Regular text - split into sentences
-                    sentences = re.split(r'(?<=[.!?])\s+', part)
-                    
-                    for sentence in sentences:
-                        if not sentence.strip():
-                            continue
-                        
-                        # Detect rhetorical questions for special pacing
-                        is_question = '?' in sentence
-                        
-                        # Speak the sentence
-                        self.engine.say(sentence)
-                        self.engine.runAndWait()
-                        
-                        # Pause after sentence
-                        if is_question:
-                            # Longer pause after questions
-                            time.sleep(0.8)
-                        else:
-                            # Short pause between sentences
-                            time.sleep(0.4)
-            
-            # Speak any remaining text
-            if current_text:
-                self.engine.say(current_text)
-                self.engine.runAndWait()
-            
-            logger.info(f"✓ Completed expressive lecture: Lesson {lesson_number}")
-            
-        except Exception as e:
-            logger.error(f"Failed to deliver expressive lecture: {e}")
+        # Use the same lesson-level caching as speak_lesson
+        self.speak_lesson(lesson_text, lesson_number)
     
     def speak_lesson_with_callback(
         self,
@@ -363,15 +476,19 @@ class TTSEngine:
         logger.info(f"🎓 Starting to speak Lesson {lesson_number} with callbacks")
         
         try:
-            import time
-            
             # Introduce the lesson
             intro = f"Lesson {lesson_number}."
-            self.engine.say(intro)
-            self.engine.runAndWait()
+            intro_audio = self._generate_audio(intro)
+            
+            if intro_audio:
+                pygame.mixer.music.load(str(intro_audio))
+                pygame.mixer.music.play()
+                
+                while pygame.mixer.music.get_busy():
+                    pygame.time.Clock().tick(10)
             
             # Small pause after introduction
-            time.sleep(1.0)
+            pygame.time.wait(1000)
             
             # Split lesson into sentences
             sentences = self._split_into_sentences(lesson_text)
@@ -386,19 +503,25 @@ class TTSEngine:
                         on_sentence_start(i, sentence)
                     
                     # Small pause before speaking
-                    time.sleep(0.3)
+                    pygame.time.wait(300)
                     
-                    # Speak the sentence
+                    # Generate and play audio
                     logger.debug(f"  Speaking sentence {i+1}/{len(sentences)}")
-                    self.engine.say(sentence)
-                    self.engine.runAndWait()
+                    audio_file = self._generate_audio(sentence)
+                    
+                    if audio_file:
+                        pygame.mixer.music.load(str(audio_file))
+                        pygame.mixer.music.play()
+                        
+                        while pygame.mixer.music.get_busy():
+                            pygame.time.Clock().tick(10)
                     
                     # Call after-speak callback (to remove bold)
                     if on_sentence_end:
                         on_sentence_end(i, sentence)
                     
                     # Small pause between sentences
-                    time.sleep(0.2)
+                    pygame.time.wait(200)
             
             logger.info(f"✓ Completed speaking Lesson {lesson_number}")
             
@@ -410,25 +533,46 @@ class TTSEngine:
         Get the list of sentences from lesson text.
         
         This is useful for pre-rendering text with proper sentence boundaries.
-        Pacing markers are removed for clean display.
+        Removes pacing markers, figure/table references, and metadata for clean display.
         
         Args:
             lesson_text: The lesson content
         
         Returns:
-            List of sentences (cleaned of pacing markers)
+            List of sentences (cleaned of markers and references)
         """
         sentences = self._split_into_sentences(lesson_text)
         
-        # Remove pacing markers from each sentence for clean display
+        # Remove markers and references from each sentence for clean display
         clean_sentences = []
         for sentence in sentences:
-            # Remove markers
-            clean = re.sub(r'\[PAUSE\]', '', sentence)
-            clean = re.sub(r'\[SHORT PAUSE\]', '', clean)
-            clean = re.sub(r'\[EMPHASIS\]', '', clean)
-            # Clean up extra whitespace
-            clean = re.sub(r'\s+', ' ', clean).strip()
+            # Remove pacing markers
+            clean = re.sub(r'\[PAUSE\]', '', sentence, flags=re.IGNORECASE)
+            clean = re.sub(r'\[SHORT PAUSE\]', '', clean, flags=re.IGNORECASE)
+            clean = re.sub(r'\[EMPHASIS\]', '', clean, flags=re.IGNORECASE)
+            clean = re.sub(r'\[END OF LECTURE\]', '', clean, flags=re.IGNORECASE)
+            clean = re.sub(r'\[.*?\]', '', clean)  # Remove any remaining bracketed content
+            
+            # Remove figure references
+            clean = re.sub(r'\s*(?:see\s+)?\(?\s*[Ff]ig(?:ure)?\.?\s+\d+(?:\.\d+)?\s*\)?\s*', ' ', clean, flags=re.IGNORECASE)
+            clean = re.sub(r'\s*(?:as\s+shown\s+in\s+)?[Ff]ig(?:ure)?\.?\s+\d+(?:\.\d+)?\s*', ' ', clean, flags=re.IGNORECASE)
+            clean = re.sub(r'\s*(?:refer\s+to\s+)?[Ff]ig(?:ure)?\.?\s+\d+(?:\.\d+)?\s*', ' ', clean, flags=re.IGNORECASE)
+            
+            # Remove table references
+            clean = re.sub(r'\s*\(?\s*(?:see\s+)?[Tt]able\.?\s+\d+(?:\.\d+)?\s*\)?\s*', ' ', clean)
+            clean = re.sub(r'\s*(?:as\s+shown\s+in\s+)?[Tt]able\.?\s+\d+(?:\.\d+)?\s*', ' ', clean)
+            
+            # Remove generic image/diagram references
+            clean = re.sub(r'(?:as\s+shown\s+in\s+the\s+)(?:image|diagram|illustration|chart|graph)', '', clean, flags=re.IGNORECASE)
+            clean = re.sub(r'(?:refer\s+to\s+the\s+)(?:image|diagram|illustration|chart|graph)', '', clean, flags=re.IGNORECASE)
+            
+            # Clean up extra whitespace and punctuation
+            clean = re.sub(r'\s+', ' ', clean)
+            clean = re.sub(r'\s+([.,;:!?])', r'\1', clean)
+            clean = re.sub(r'\s+\.', '.', clean)
+            clean = re.sub(r'\s+,', ',', clean)
+            clean = clean.strip()
+            
             if clean:  # Only add non-empty sentences
                 clean_sentences.append(clean)
         
@@ -440,11 +584,12 @@ class TTSEngine:
         
         Args:
             rate: Speech rate in words per minute (100-200 recommended)
+        
+        Note: Rate adjustment is not directly supported with Inworld API.
+        This parameter is stored but has no effect on playback.
         """
         self.rate = rate
-        if self.engine:
-            self.engine.setProperty('rate', rate)
-            logger.info(f"Speech rate updated to {rate} WPM")
+        logger.info(f"Speech rate set to {rate} WPM (note: rate control not supported by Inworld API)")
     
     def set_volume(self, volume: float):
         """
@@ -454,33 +599,67 @@ class TTSEngine:
             volume: Volume level (0.0 to 1.0)
         """
         self.volume = max(0.0, min(1.0, volume))
-        if self.engine:
-            self.engine.setProperty('volume', self.volume)
-            logger.info(f"Volume updated to {self.volume}")
+        pygame.mixer.music.set_volume(self.volume)
+        logger.info(f"Volume updated to {self.volume}")
+    
+    
+    def get_cache_stats(self) -> dict:
+        """
+        Get statistics about the audio cache.
+        
+        Returns:
+            Dictionary with cache statistics:
+            - num_lessons: Number of cached lesson audio files
+            - total_size_mb: Total size in megabytes
+            - cache_dir: Path to cache directory
+        """
+        try:
+            # Count lesson directories with audio files
+            lesson_dirs = list(self.cache_dir.glob("lesson_*/"))
+            audio_files = [d / "audio.mp3" for d in lesson_dirs if (d / "audio.mp3").exists()]
+            
+            total_size = sum(f.stat().st_size for f in audio_files)
+            
+            stats = {
+                "num_lessons": len(audio_files),
+                "total_size_mb": round(total_size / (1024 * 1024), 2),
+                "cache_dir": str(self.cache_dir)
+            }
+            
+            return stats
+        except Exception as e:
+            logger.error(f"Failed to get cache stats: {e}")
+            return {"num_lessons": 0, "total_size_mb": 0, "cache_dir": str(self.cache_dir)}
     
     def stop(self):
         """Stop current speech."""
-        if self.engine:
-            try:
-                self.engine.stop()
-                logger.info("Speech stopped")
-            except Exception as e:
-                logger.error(f"Failed to stop speech: {e}")
+        try:
+            pygame.mixer.music.stop()
+            logger.info("Speech stopped")
+        except Exception as e:
+            logger.error(f"Failed to stop speech: {e}")
     
     def cleanup(self):
-        """Cleanup TTS engine resources."""
-        if self.engine:
-            try:
-                self.engine.stop()
-                logger.info("TTS engine cleaned up")
-            except Exception as e:
-                logger.error(f"Cleanup error: {e}")
+        """Cleanup TTS engine resources.
+        
+        Note: Audio cache is preserved to avoid re-fetching from Inworld API.
+        """
+        try:
+            pygame.mixer.music.stop()
+            pygame.mixer.quit()
+            
+            # DO NOT delete audio cache - we want to keep it for future use
+            # The cache saves API calls and preserves audio from free TTS period
+            logger.info(f"TTS engine cleaned up (audio cache preserved at {self.cache_dir})")
+        except Exception as e:
+            logger.error(f"Cleanup error: {e}")
 
 
 def create_tts_engine(
     rate: int = 150,
     volume: float = 0.9,
-    voice_gender: str = "female"
+    voice_gender: str = "female",
+    pdf_hash: Optional[str] = None
 ) -> TTSEngine:
     """
     Factory function to create a TTS engine.
@@ -489,8 +668,9 @@ def create_tts_engine(
         rate: Speech rate (words per minute)
         volume: Volume level (0.0 to 1.0)
         voice_gender: Preferred voice gender
+        pdf_hash: Optional PDF hash to organize audio cache by document
     
     Returns:
         TTSEngine instance
     """
-    return TTSEngine(rate=rate, volume=volume, voice_gender=voice_gender)
+    return TTSEngine(rate=rate, volume=volume, voice_gender=voice_gender, pdf_hash=pdf_hash)

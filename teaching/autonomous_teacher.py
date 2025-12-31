@@ -100,10 +100,12 @@ class AutonomousTeacher:
         try:
             from teaching.tts_engine import create_tts_engine
             
+            # Pass PDF hash to TTS engine for organized audio caching
             self.tts_engine = create_tts_engine(
                 rate=rate,
                 volume=volume,
-                voice_gender=voice_gender
+                voice_gender=voice_gender,
+                pdf_hash=self.pdf_hash  # Audio cache organized by PDF hash!
             )
             self.voice_enabled = True
             
@@ -229,27 +231,58 @@ class AutonomousTeacher:
     
     def _clean_lecture_for_display(self, lecture: str) -> str:
         """
-        Remove pacing markers from lecture text for clean display.
+        Remove pacing markers and unwanted references from lecture text for clean display.
         
-        Markers like [PAUSE], [SHORT PAUSE], [EMPHASIS] are used internally
-        for TTS timing but should not be visible to students.
+        Removes:
+        - Pacing markers: [PAUSE], [SHORT PAUSE], [EMPHASIS]
+        - Metadata markers: [END OF LECTURE], [BREAK], etc.
+        - Figure references: "Fig. 8.22", "Figure 3.5", "see Fig. 10.1"
+        - Table references: "Table 5.3", "see Table 2.1"
+        - Image references: "as shown in the image", "refer to the diagram"
         
         Args:
-            lecture: Raw lecture text with pacing markers
+            lecture: Raw lecture text with markers and references
         
         Returns:
-            Clean lecture text without markers
+            Clean lecture text suitable for display
         """
         import re
         
-        # Remove all bracketed markers
-        clean_text = re.sub(r'\[PAUSE\]', '', lecture)
-        clean_text = re.sub(r'\[SHORT PAUSE\]', '', clean_text)
-        clean_text = re.sub(r'\[EMPHASIS\]', '', clean_text)
+        # Remove all bracketed markers (pacing and metadata)
+        clean_text = re.sub(r'\[PAUSE\]', '', lecture, flags=re.IGNORECASE)
+        clean_text = re.sub(r'\[SHORT PAUSE\]', '', clean_text, flags=re.IGNORECASE)
+        clean_text = re.sub(r'\[EMPHASIS\]', '', clean_text, flags=re.IGNORECASE)
+        clean_text = re.sub(r'\[END OF LECTURE\]', '', clean_text, flags=re.IGNORECASE)
+        clean_text = re.sub(r'\[BREAK\]', '', clean_text, flags=re.IGNORECASE)
+        clean_text = re.sub(r'\[.*?\]', '', clean_text)  # Remove any remaining bracketed content
         
-        # Clean up extra whitespace that may result from marker removal
+        # Remove figure references
+        # Patterns: "Fig. 8.22", "Figure 3.5", "see Fig. 10.1", "(Fig. 5.2)", "as shown in Fig. 2.3"
+        clean_text = re.sub(r'\s*(?:see\s+)?\(?\s*[Ff]ig(?:ure)?\.?\s+\d+(?:\.\d+)?\s*\)?\s*', ' ', clean_text, flags=re.IGNORECASE)
+        clean_text = re.sub(r'\s*(?:as\s+shown\s+in\s+)?[Ff]ig(?:ure)?\.?\s+\d+(?:\.\d+)?\s*', ' ', clean_text, flags=re.IGNORECASE)
+        clean_text = re.sub(r'\s*(?:refer\s+to\s+)?[Ff]ig(?:ure)?\.?\s+\d+(?:\.\d+)?\s*', ' ', clean_text, flags=re.IGNORECASE)
+        
+        # Remove table references
+        # Patterns: "Table 5.3", "see Table 2.1", "(Table 4.2)"
+        clean_text = re.sub(r'\s*\(?\s*(?:see\s+)?[Tt]able\.?\s+\d+(?:\.\d+)?\s*\)?\s*', ' ', clean_text)
+        clean_text = re.sub(r'\s*(?:as\s+shown\s+in\s+)?[Tt]able\.?\s+\d+(?:\.\d+)?\s*', ' ', clean_text)
+        
+        # Remove generic image/diagram references
+        clean_text = re.sub(r'(?:as\s+shown\s+in\s+the\s+)(?:image|diagram|illustration|chart|graph)', '', clean_text, flags=re.IGNORECASE)
+        clean_text = re.sub(r'(?:refer\s+to\s+the\s+)(?:image|diagram|illustration|chart|graph)', '', clean_text, flags=re.IGNORECASE)
+        clean_text = re.sub(r'(?:see\s+the\s+)(?:image|diagram|illustration|chart|graph)\s+(?:above|below)', '', clean_text, flags=re.IGNORECASE)
+        
+        # Clean up extra whitespace and punctuation issues that may result from removal
         clean_text = re.sub(r'\s+', ' ', clean_text)  # Multiple spaces to single
+        clean_text = re.sub(r'\s+([.,;:!?])', r'\1', clean_text)  # Remove space before punctuation
+        clean_text = re.sub(r'([.,;:!?])\s*([.,;:!?])', r'\1', clean_text)  # Remove duplicate punctuation
         clean_text = re.sub(r'\n\s+\n', '\n\n', clean_text)  # Clean paragraph breaks
+        clean_text = re.sub(r'\n{3,}', '\n\n', clean_text)  # Max 2 newlines
+        
+        # Fix sentences that may have become awkward after removal
+        # Example: "This is important  ." → "This is important."
+        clean_text = re.sub(r'\s+\.', '.', clean_text)
+        clean_text = re.sub(r'\s+,', ',', clean_text)
         
         return clean_text.strip()
     
@@ -421,9 +454,15 @@ class AutonomousTeacher:
                             # Small pause before speaking
                             time.sleep(0.3)
                             
-                            # Speak the sentence
-                            self.tts_engine.engine.say(sentence)
-                            self.tts_engine.engine.runAndWait()
+                            # Generate and play audio for the sentence
+                            audio_file = self.tts_engine._generate_audio(sentence)
+                            if audio_file:
+                                import pygame
+                                pygame.mixer.music.load(str(audio_file))
+                                pygame.mixer.music.play()
+                                
+                                while pygame.mixer.music.get_busy():
+                                    pygame.time.Clock().tick(10)
                             
                             # Yield sentence end (to remove bold)
                             yield {

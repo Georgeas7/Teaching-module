@@ -19,7 +19,7 @@ def main():
     ui_path = Path(__file__).parent / "ui" / "autonomous_teacher_app.py"
     
     if not ui_path.exists():
-        print(f"❌ Error: UI script not found at {ui_path}")
+        print(f" Error: UI script not found at {ui_path}")
         return
     
     # Check for API Key (internal requirement, generic message)

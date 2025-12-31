@@ -36,6 +36,9 @@ wheels/
 
 # Data and databases (runtime generated)
 data/
+# BUT keep the audio cache (valuable Inworld API audio)
+!data/audio_cache/
+!data/audio_cache/*.mp3
 *.db
 *.sqlite
 chroma_db/
@@ -44,7 +47,7 @@ chroma_db/
 lectures/
 
 # Documentation (optional - uncomment to ignore)
-docs/
+ 
 
 # Logs
 *.log

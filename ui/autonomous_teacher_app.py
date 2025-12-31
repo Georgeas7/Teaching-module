@@ -333,7 +333,7 @@ with tab3:
                     teacher.enable_voice(
                         rate=st.session_state.speech_rate,
                         volume=st.session_state.voice_volume,
-                        voice_gender="female"
+                        voice_gender="male"  # Craig voice (male)
                     )
                     st.info(f"🔊 Voice enabled: {st.session_state.speech_rate} WPM, Volume {int(st.session_state.voice_volume * 100)}%")
                 except Exception as e:
