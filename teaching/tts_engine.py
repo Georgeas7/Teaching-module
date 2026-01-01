@@ -23,6 +23,13 @@ import tempfile
 import pygame
 from dotenv import load_dotenv
 
+# Import Piper TTS for offline fallback
+try:
+    from .piper_tts import PiperTTS
+except ImportError:
+    PiperTTS = None
+    logger.warning("PiperTTS not available - offline fallback disabled")
+
 # Load environment variables
 load_dotenv()
 
@@ -88,6 +95,15 @@ class TTSEngine:
         # Initialize pygame mixer for audio playback
         self._initialize_audio()
         
+        # Initialize Piper TTS for offline fallback
+        self.piper_tts = None
+        if PiperTTS:
+            try:
+                self.piper_tts = PiperTTS()
+                logger.info("✓ Piper TTS fallback initialized")
+            except Exception as e:
+                logger.warning(f"Piper TTS not available: {e}")
+        
         logger.info(
             f"TTSEngine initialized: rate={rate}, volume={volume}, "
             f"voice={voice_gender}, voice_id={self.voice_id}"
@@ -106,7 +122,13 @@ class TTSEngine:
     
     def _generate_audio(self, text: str) -> Optional[Path]:
         """
-        Generate audio from text using Inworld API.
+        Generate audio from text using Inworld API with Piper fallback.
+        
+        Fallback logic:
+        1. Check cache (mp3 or wav)
+        2. Try Inworld API
+        3. If Inworld fails, use Piper (offline)
+        4. If both fail, return None
         
         Uses intelligent caching to avoid redundant API calls:
         - Checks cache first before making API request
@@ -126,50 +148,71 @@ class TTSEngine:
         # Generate a hash for this text to use as filename
         import hashlib
         text_hash = hashlib.md5(text.encode('utf-8')).hexdigest()
-        audio_file = self.cache_dir / f"tts_{text_hash}.mp3"
+        audio_file_mp3 = self.cache_dir / f"tts_{text_hash}.mp3"
+        audio_file_wav = self.cache_dir / f"tts_{text_hash}.wav"
         
-        # Check if audio is already cached
-        if audio_file.exists():
-            logger.debug(f"✓ Using cached audio: {audio_file.name}")
-            return audio_file
+        # Check if audio is already cached (mp3 or wav)
+        if audio_file_mp3.exists():
+            logger.debug(f"✓ Using cached audio: {audio_file_mp3.name}")
+            return audio_file_mp3
         
-        # Audio not cached, generate from Inworld API
-        if not self.api_key:
-            logger.error("INWORLD_API_KEY not found in environment variables")
-            return None
+        if audio_file_wav.exists():
+            logger.debug(f"✓ Using cached audio: {audio_file_wav.name} (Piper)")
+            return audio_file_wav
         
-        try:
-            headers = {
-                "Authorization": f"Basic {self.api_key}",
-                "Content-Type": "application/json"
-            }
+        # Clean text for TTS
+        clean_text = self._clean_text_for_tts(text)
+        
+        # Try Inworld API first
+        if self.api_key:
+            try:
+                headers = {
+                    "Authorization": f"Basic {self.api_key}",
+                    "Content-Type": "application/json"
+                }
+                
+                payload = {
+                    "text": clean_text,
+                    "voiceId": self.voice_id,
+                    "modelId": self.model_id
+                }
+                
+                logger.debug(f"🌐 Fetching audio from Inworld API: {text[:50]}...")
+                
+                response = requests.post(self.api_url, json=payload, headers=headers, timeout=30)
+                response.raise_for_status()
+                
+                result = response.json()
+                audio_content = base64.b64decode(result['audioContent'])
+                
+                # Save to permanent cache
+                with open(audio_file_mp3, "wb") as f:
+                    f.write(audio_content)
+                
+                logger.info(f"✓ Audio cached: {audio_file_mp3.name} ({len(audio_content)} bytes)")
+                return audio_file_mp3
+                
+            except (requests.exceptions.RequestException, Exception) as e:
+                logger.debug(f"Inworld API failed for sentence: {e}")
+                # Fall through to Piper fallback
+        
+        # Piper fallback - generate WAV file for sentence
+        if self.piper_tts:
+            try:
+                success = self.piper_tts.generate(clean_text, audio_file_wav)
+                
+                if success and audio_file_wav.exists():
+                    logger.debug(f"✓ Piper generated sentence audio (offline): {audio_file_wav.name}")
+                    return audio_file_wav
+                else:
+                    logger.warning(f"Piper failed to generate sentence audio")
+                    return None
             
-            payload = {
-                "text": text,
-                "voiceId": self.voice_id,
-                "modelId": self.model_id
-            }
-            
-            logger.debug(f"🌐 Fetching audio from Inworld API: {text[:50]}...")
-            
-            response = requests.post(self.api_url, json=payload, headers=headers)
-            response.raise_for_status()
-            
-            result = response.json()
-            audio_content = base64.b64decode(result['audioContent'])
-            
-            # Save to permanent cache
-            with open(audio_file, "wb") as f:
-                f.write(audio_content)
-            
-            logger.info(f"✓ Audio cached: {audio_file.name} ({len(audio_content)} bytes)")
-            return audio_file
-            
-        except requests.exceptions.RequestException as e:
-            logger.error(f"Inworld API request failed: {e}")
-            return None
-        except Exception as e:
-            logger.error(f"Audio generation failed: {e}")
+            except Exception as e:
+                logger.warning(f"Piper TTS failed for sentence: {e}")
+                return None
+        else:
+            logger.warning("No TTS engine available for sentence audio")
             return None
     
     def speak_text(self, text: str, sentence_by_sentence: bool = True):
@@ -290,9 +333,14 @@ class TTSEngine:
         Generate complete audio file for an entire lesson.
         
         Creates a single audio file containing the full lesson, organized by lesson number:
-        data/audio_cache/{pdf_hash}/lesson_{N}/audio.mp3
+        data/audio_cache/{pdf_hash}/lesson_{N}/audio.mp3 (Inworld)
+        data/audio_cache/{pdf_hash}/lesson_{N}/audio.wav (Piper fallback)
         
-        This is more efficient than generating individual sentence audio files.
+        Fallback logic:
+        1. Check cache (mp3 or wav)
+        2. Try Inworld API
+        3. If Inworld fails, use Piper (offline)
+        4. If both fail, return None
         
         Args:
             lesson_text: Complete lesson text
@@ -305,53 +353,75 @@ class TTSEngine:
         lesson_dir = self.cache_dir / f"lesson_{lesson_number}"
         lesson_dir.mkdir(parents=True, exist_ok=True)
         
-        audio_file = lesson_dir / "audio.mp3"
+        audio_file_mp3 = lesson_dir / "audio.mp3"
+        audio_file_wav = lesson_dir / "audio.wav"
         
-        # Check if lesson audio already cached
-        if audio_file.exists():
+        # Check if lesson audio already cached (mp3 or wav)
+        if audio_file_mp3.exists():
             logger.info(f"✓ Using cached lesson audio: lesson_{lesson_number}/audio.mp3")
-            return audio_file
+            return audio_file_mp3
         
-        # Generate audio for complete lesson
-        logger.info(f"🌐 Generating audio for Lesson {lesson_number} from Inworld API...")
+        if audio_file_wav.exists():
+            logger.info(f"✓ Using cached lesson audio: lesson_{lesson_number}/audio.wav (Piper)")
+            return audio_file_wav
         
-        if not self.api_key:
-            logger.error("INWORLD_API_KEY not found in environment variables")
-            return None
+        # Clean lesson text (remove markers for TTS)
+        clean_text = self._clean_text_for_tts(lesson_text)
         
-        try:
-            # Clean lesson text (remove markers for API)
-            clean_text = self._clean_text_for_tts(lesson_text)
+        # Try Inworld API first
+        if self.api_key:
+            try:
+                logger.info(f"🌐 Generating audio for Lesson {lesson_number} from Inworld API...")
+                
+                headers = {
+                    "Authorization": f"Basic {self.api_key}",
+                    "Content-Type": "application/json"
+                }
+                
+                payload = {
+                    "text": clean_text,
+                    "voiceId": self.voice_id,
+                    "modelId": self.model_id
+                }
+                
+                response = requests.post(self.api_url, json=payload, headers=headers, timeout=30)
+                response.raise_for_status()
+                
+                result = response.json()
+                audio_content = base64.b64decode(result['audioContent'])
+                
+                # Save to lesson-specific cache
+                with open(audio_file_mp3, "wb") as f:
+                    f.write(audio_content)
+                
+                logger.info(f"✓ Lesson audio cached: lesson_{lesson_number}/audio.mp3 ({len(audio_content)} bytes)")
+                return audio_file_mp3
+                
+            except (requests.exceptions.RequestException, Exception) as e:
+                logger.warning(f"Inworld API failed for lesson {lesson_number}: {e}")
+                logger.info("🎙️ Falling back to Piper TTS (offline)...")
+                
+                # Fall through to Piper fallback
+        else:
+            logger.warning("INWORLD_API_KEY not found, using Piper TTS (offline)...")
+        
+        # Piper fallback - generate WAV file
+        if self.piper_tts:
+            try:
+                success = self.piper_tts.generate(clean_text, audio_file_wav)
+                
+                if success and audio_file_wav.exists():
+                    logger.info(f"✓ Piper generated audio successfully (offline): lesson_{lesson_number}/audio.wav")
+                    return audio_file_wav
+                else:
+                    logger.error(f"Piper failed to generate audio for lesson {lesson_number}")
+                    return None
             
-            headers = {
-                "Authorization": f"Basic {self.api_key}",
-                "Content-Type": "application/json"
-            }
-            
-            payload = {
-                "text": clean_text,
-                "voiceId": self.voice_id,
-                "modelId": self.model_id
-            }
-            
-            response = requests.post(self.api_url, json=payload, headers=headers)
-            response.raise_for_status()
-            
-            result = response.json()
-            audio_content = base64.b64decode(result['audioContent'])
-            
-            # Save to lesson-specific cache
-            with open(audio_file, "wb") as f:
-                f.write(audio_content)
-            
-            logger.info(f"✓ Lesson audio cached: lesson_{lesson_number}/audio.mp3 ({len(audio_content)} bytes)")
-            return audio_file
-            
-        except requests.exceptions.RequestException as e:
-            logger.error(f"Inworld API request failed for lesson {lesson_number}: {e}")
-            return None
-        except Exception as e:
-            logger.error(f"Failed to generate lesson audio: {e}")
+            except Exception as e:
+                logger.error(f"Piper TTS generation failed: {e}")
+                return None
+        else:
+            logger.error("No TTS engine available (Inworld failed, Piper not initialized)")
             return None
     
     def _clean_text_for_tts(self, text: str) -> str:
