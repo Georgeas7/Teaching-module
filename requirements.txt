@@ -24,6 +24,10 @@ openai>=1.0.0
 streamlit>=1.28.0
 # gradio>=4.0.0  # Uncomment if using Gradio
 
+# Web API Server
+flask>=2.3.0
+flask-cors>=4.0.0
+
 # Text-to-Speech (Offline)
 pygame>=2.5.0  # Audio playback for Inworld TTS
 

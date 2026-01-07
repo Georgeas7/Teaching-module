@@ -37,9 +37,9 @@ def main():
         if response.status_code == 200:
             print("   ✅ Senku is ready")
         else:
-            print("   ⚠️  Senku responded with error")
+            print("     Senku responded with error")
     except:
-        print("   ❌ Senku is not running")
+        print("    Senku is not running")
         print("   Please start the backend service: ollama serve")
         print("   The autonomous teacher requires this service.\n")
     

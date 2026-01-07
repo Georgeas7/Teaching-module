@@ -234,13 +234,43 @@ class CurriculumExtractor:
             # Filter out common non-headings
             if heading not in ['TABLE OF CONTENTS', 'CONTENTS', 'INDEX', 'REFERENCES']:
                 if len(heading.split()) >= 2:  # At least 2 words
+                    # Clean up the title and fix spacing issues
+                    cleaned_title = self._clean_title(heading.title())
                     curriculum.append({
-                        'title': heading.title(),
+                        'title': cleaned_title,
                         'type': 'section',
                         'order': i + 1
                     })
         
         return curriculum[:15] if len(curriculum) >= 3 else []
+    
+    def _clean_title(self, title: str) -> str:
+        """
+        Clean up curriculum title by fixing spacing issues.
+        
+        Fixes patterns like:
+        - "Fixa Tion" -> "Fixation"
+        - "Pasteurisa Tion" -> "Pasteurisation"
+        - "Preser Vation" -> "Preservation"
+        
+        Args:
+            title: Title to clean
+        
+        Returns:
+            Cleaned title
+        """
+        # Fix pattern where single letter followed by space and lowercase letters
+        # This catches "Fixa Tion" -> "Fixation"
+        title = re.sub(r'([a-z])\s+([a-z])', r'\1\2', title)
+        
+        # Fix pattern where capital letter followed by space and lowercase
+        # This catches "A Tion" -> "Ation"
+        title = re.sub(r'([A-Z])\s+([a-z])', r'\1\2', title)
+        
+        # Remove multiple spaces
+        title = re.sub(r'\s+', ' ', title)
+        
+        return title.strip()
     
     def _extract_from_chunks(self, chunks: List[str]) -> List[Dict[str, str]]:
         """

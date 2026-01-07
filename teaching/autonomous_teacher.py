@@ -29,6 +29,25 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def get_time_based_greeting() -> str:
+    """
+    Get appropriate greeting based on current time of day.
+    
+    Returns:
+        Greeting string: "Good morning", "Good afternoon", or "Good evening"
+    """
+    from datetime import datetime
+    
+    current_hour = datetime.now().hour
+    
+    if 5 <= current_hour < 12:
+        return "Good morning"
+    elif 12 <= current_hour < 17:
+        return "Good afternoon"
+    else:
+        return "Good evening"
+
+
 class AutonomousTeacher:
     """
     Autonomous AI Teacher that teaches entire textbooks automatically.
@@ -645,6 +664,9 @@ class AutonomousTeacher:
             Generated lecture text (or friendly error message if timeout)
         """
         # CLASSROOM-LENGTH SPOKEN LECTURE SCRIPT PROMPT
+        # Get time-appropriate greeting
+        greeting = get_time_based_greeting()
+        
         prompt = f"""You are a passionate classroom teacher delivering a full lecture session.
 Create a SPOKEN LECTURE SCRIPT for a 5-8 minute classroom lecture.
 
@@ -668,7 +690,7 @@ Use these markers:
 [EMPHASIS] - Emphasize this phrase
 
 Example format:
-"Good morning, class! [SHORT PAUSE]
+"{greeting}, class! [SHORT PAUSE]
 
 Today, we're going to explore something fascinating. [PAUSE]
 

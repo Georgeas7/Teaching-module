@@ -137,6 +137,6 @@ class PiperTTS:
         
         # Remove excessive whitespace
         clean = re.sub(r'\s+', ' ', clean)
-        clean = clean.strip()
+        clean=clean.strip()
         
         return clean
