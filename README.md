@@ -136,6 +136,31 @@ senku/
 
 ---
 
+## 🔌 Dashboard Integration
+
+Want to integrate Senku into your existing classroom dashboard or LMS?
+
+**See [INTEGRATION.md](INTEGRATION.md) for complete integration documentation**, including:
+
+- ✅ REST API reference
+- ✅ React/JavaScript examples
+- ✅ Python/Flask backend integration
+- ✅ Complete working examples
+- ✅ Security best practices
+- ✅ Attendance tracking integration
+
+**Quick Start:**
+```javascript
+// Start teaching session from your dashboard
+const response = await fetch('http://localhost:5000/api/teach', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ pdf_hash: 'your_pdf_hash', voice_enabled: true })
+});
+```
+
+---
+
 ## 🎨 Features
 
 ### 🤖 Autonomous Teaching

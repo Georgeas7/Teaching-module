@@ -221,6 +221,13 @@ def process_textbook():
                 extractor = CurriculumExtractor()
                 curriculum = extractor.extract_curriculum(full_text, chunks)
                 
+                # Step 7: Enhance curriculum if quality is low
+                yield f'data: {json.dumps({"step": "enhance", "progress": 90, "message": "Validating curriculum quality..."})}\n\n'
+                
+                from ingestion.curriculum_enhancer import CurriculumEnhancer
+                enhancer = CurriculumEnhancer()
+                curriculum = enhancer.enhance(curriculum, full_text, pdf_hash)
+                
                 # Save full curriculum for later teaching
                 save_curriculum(pdf_hash, curriculum)
                 
@@ -252,6 +259,17 @@ def start_teaching():
         if not pdf_hash:
             return jsonify({'error': 'PDF hash required'}), 400
         
+        # IMPORTANT: Stop any existing teaching session first
+        # This ensures we don't have multiple sessions running
+        if app_state.get('teaching_active', False):
+            print(f"⚠️ Stopping existing teaching session before starting new one...")
+            app_state['teaching_stopped'] = True
+            app_state['teaching_paused'] = False
+            
+            # Wait briefly for the old session to clean up
+            import time
+            time.sleep(0.5)
+        
         # Get ChromaDB path
         chroma_path = get_chroma_path_for_pdf(pdf_hash, base_dir='./data/chroma_db')
         
@@ -271,6 +289,9 @@ def start_teaching():
         if not curriculum:
             return jsonify({'error': 'Curriculum not found. Please reprocess the PDF.'}), 400
         
+        print(f"✅ Starting new teaching session for PDF: {pdf_hash}")
+        print(f"📚 Curriculum has {len(curriculum)} units")
+        
         # Create autonomous teacher
         teacher = AutonomousTeacher(
             vector_database=db,
@@ -287,6 +308,7 @@ def start_teaching():
             except Exception as e:
                 print(f"Warning: Could not enable voice: {e}")
         
+        # Update state with new teacher and reset flags
         app_state['current_teacher'] = teacher
         app_state['teaching_active'] = True
         app_state['teaching_stopped'] = False
@@ -366,4 +388,6 @@ if __name__ == '__main__':
     print("📍 API: http://localhost:5000/api")
     print("\n💡 Press Ctrl+C to stop\n")
     
-    app.run(debug=True, host='0.0.0.0', port=5000, threaded=True)
+    # Disable auto-reloader to prevent interruptions during teaching
+    # use_reloader=False prevents Flask from restarting when files change
+    app.run(debug=True, host='0.0.0.0', port=5000, threaded=True, use_reloader=False)

@@ -197,7 +197,8 @@ async function processTextbook(file) {
         { id: 'chunk', text: 'Chunking text...' },
         { id: 'embed', text: 'Generating embeddings...' },
         { id: 'store', text: 'Storing in vector database...' },
-        { id: 'curriculum', text: 'Extracting curriculum...' }
+        { id: 'curriculum', text: 'Extracting curriculum...' },
+        { id: 'enhance', text: 'Validating curriculum quality...' }
     ];
 
     stepsContainer.innerHTML = steps.map(step => `
@@ -341,15 +342,13 @@ function displayCurriculum(curriculum) {
     curriculumList.style.display = 'flex';
 
     curriculumList.innerHTML = curriculum.map((unit, index) => {
-        const icon = unit.type === 'chapter' ? '📖' : '📝';
+        const icon = '📚'; // Use book icon for all units
         return `
             <div class="curriculum-item">
                 <div class="curriculum-icon">${icon}</div>
                 <div class="curriculum-details">
-                    <div class="curriculum-number">Unit ${index + 1}</div>
-                    <div class="curriculum-title">${unit.title}</div>
+                    <div class="curriculum-title">Unit ${index + 1}</div>
                 </div>
-                <div class="curriculum-type">${unit.type}</div>
             </div>
         `;
     }).join('');
@@ -390,10 +389,20 @@ async function startTeaching() {
     document.getElementById('teachingEmpty').style.display = 'none';
     document.getElementById('teachingActive').style.display = 'flex';
 
+    // Show waiting state
+    document.getElementById('lectureContent').innerHTML = `
+        <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 1rem; padding: 2rem;">
+            <div class="spinner" style="width: 40px; height: 40px; border-width: 3px;"></div>
+            <p style="color: var(--text-secondary);">Waiting for teacher to prepare the lesson...</p>
+        </div>
+    `;
+
     state.teachingActive = true;
     document.getElementById('teachingStatus').textContent = 'Active';
 
     try {
+        console.log('Starting teaching session with PDF hash:', state.pdfHash);
+
         const response = await fetch(`${API_BASE}/teach`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -404,63 +413,143 @@ async function startTeaching() {
         });
 
         if (!response.ok) {
-            throw new Error('Teaching failed to start');
+            const errorText = await response.text();
+            console.error('Teaching request failed:', response.status, errorText);
+            throw new Error(`Teaching failed to start: ${response.status}`);
         }
+
+        console.log('Teaching stream started, reading updates...');
 
         // Read streaming response
         const reader = response.body.getReader();
+        state.teachingReader = reader;
         const decoder = new TextDecoder();
+
+        let buffer = '';
 
         while (true) {
             const { done, value } = await reader.read();
-            if (done) break;
 
-            const chunk = decoder.decode(value);
-            const lines = chunk.split('\n');
+            if (done) {
+                console.log('Teaching stream ended');
+                break;
+            }
+
+            const chunk = decoder.decode(value, { stream: true });
+            buffer += chunk;
+
+            // Process complete lines
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || ''; // Keep incomplete line in buffer
 
             for (const line of lines) {
                 if (line.startsWith('data: ')) {
-                    const data = JSON.parse(line.substring(6));
-                    handleTeachingUpdate(data);
+                    try {
+                        const jsonData = line.substring(6).trim();
+                        if (jsonData) {
+                            const data = JSON.parse(jsonData);
+                            handleTeachingUpdate(data);
+                        }
+                    } catch (parseError) {
+                        console.error('Failed to parse teaching update:', line, parseError);
+                    }
                 }
             }
         }
 
         // Teaching complete
+        console.log('Teaching session completed successfully');
         showToast('success', 'Complete!', 'Autonomous teaching session finished');
         state.teachingActive = false;
+        state.teachingReader = null;
         document.getElementById('teachingStatus').textContent = 'Ready';
 
     } catch (error) {
         console.error('Teaching error:', error);
-        showToast('error', 'Teaching Failed', error.message);
+
+        // Only show error if it's not a user-initiated cancellation
+        if (error.name !== 'AbortError') {
+            showToast('error', 'Teaching Failed', error.message);
+        }
+
         stopTeaching();
     }
 }
 
 function handleTeachingUpdate(data) {
-    const { type, unit_number, total_units, unit_title, lecture, sentence_index, sentences } = data;
+    console.log('Teaching update received:', data);
 
-    // Update progress
-    const progress = (unit_number / total_units) * 100;
-    document.getElementById('teachingProgress').style.width = `${progress}%`;
-    document.getElementById('lessonCounter').textContent = `${unit_number} / ${total_units}`;
-    document.getElementById('currentLessonTitle').textContent = `Lesson ${unit_number}: ${unit_title}`;
+    // Handle stop signal
+    if (data.type === 'stopped') {
+        console.log('Teaching stopped by backend');
+        stopTeaching();
+        return;
+    }
+
+    // Handle errors
+    if (data.error) {
+        console.error('Teaching error:', data.error);
+        showToast('error', 'Teaching Error', data.error);
+        return;
+    }
+
+    const { type, unit_number, unit_title, lecture_display, lecture, sentence_index, sentences, progress } = data;
+
+    // Validate required fields
+    if (!type || unit_number === undefined) {
+        console.warn('Invalid teaching update:', data);
+        return;
+    }
+
+    // Update progress if available
+    if (progress) {
+        const [current, total] = progress.split('/').map(Number);
+        if (current && total) {
+            const progressPercent = (current / total) * 100;
+            document.getElementById('teachingProgress').style.width = `${progressPercent}%`;
+            document.getElementById('lessonCounter').textContent = `${current} / ${total}`;
+        }
+    }
+
+    // Update unit number if available
+    if (unit_number !== undefined) {
+        document.getElementById('currentLessonTitle').textContent = `Unit ${unit_number}`;
+    }
 
     const lectureContent = document.getElementById('lectureContent');
 
     if (type === 'lesson_start') {
-        // Display full lecture
-        lectureContent.innerHTML = sentences.map((sentence, idx) =>
-            `<span class="sentence" data-index="${idx}">${sentence} </span>`
-        ).join('');
+        console.log('Starting unit:', unit_number);
+
+        // Use lecture_display if available, otherwise fall back to lecture
+        const displayText = lecture_display || lecture;
+
+        if (sentences && sentences.length > 0) {
+            // Display full lecture with sentence highlighting support
+            lectureContent.innerHTML = sentences.map((sentence, idx) =>
+                `<span class="sentence" data-index="${idx}">${sentence} </span>`
+            ).join('');
+        } else if (displayText) {
+            // Fallback: display as plain text if no sentences array
+            lectureContent.textContent = displayText;
+        } else {
+            console.warn('No lecture content available');
+        }
     } else if (type === 'sentence_start') {
         // Highlight current sentence
-        lectureContent.querySelectorAll('.sentence').forEach((el, idx) => {
-            el.classList.toggle('active', idx === sentence_index);
-        });
+        if (sentence_index !== undefined) {
+            lectureContent.querySelectorAll('.sentence').forEach((el, idx) => {
+                el.classList.toggle('active', idx === sentence_index);
+            });
+        }
     } else if (type === 'sentence_end') {
         // Remove highlight
+        lectureContent.querySelectorAll('.sentence').forEach(el => {
+            el.classList.remove('active');
+        });
+    } else if (type === 'lesson_end') {
+        console.log('Unit ended:', unit_number);
+        // Remove all highlights
         lectureContent.querySelectorAll('.sentence').forEach(el => {
             el.classList.remove('active');
         });
@@ -481,6 +570,12 @@ function stopTeaching() {
     document.getElementById('teachingEmpty').style.display = 'flex';
     document.getElementById('teachingActive').style.display = 'none';
 
+    // Clear teaching content
+    document.getElementById('lectureContent').innerHTML = '';
+    document.getElementById('currentLessonTitle').textContent = 'Unit 1';
+    document.getElementById('lessonCounter').textContent = '0 / 0';
+    document.getElementById('teachingProgress').style.width = '0%';
+
     // Send stop signal to backend
     fetch(`${API_BASE}/teach/stop`, { method: 'POST' }).catch(console.error);
 
@@ -496,9 +591,7 @@ function stopTeaching() {
 
 
 document.getElementById('stopBtn')?.addEventListener('click', () => {
-    if (confirm('Stop this teaching session? You can upload a new PDF afterwards.')) {
-        stopTeaching();
-    }
+    stopTeaching();
 });
 
 document.getElementById('pauseBtn')?.addEventListener('click', pauseTeaching);

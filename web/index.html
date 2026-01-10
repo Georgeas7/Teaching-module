@@ -45,7 +45,6 @@
             </div>
             <div class="nav-links">
                 <a href="#upload" class="nav-link active">Upload</a>
-                <a href="#curriculum" class="nav-link">Curriculum</a>
                 <a href="#teach" class="nav-link">Teaching</a>
             </div>
             <div class="nav-status">
@@ -82,7 +81,7 @@
                         <span class="status-value" id="pdfStatus"><span style="color: #00f2fe;">No</span></span>
                     </div>
                     <div class="status-item">
-                        <span class="status-label">Curriculum Units</span>
+                        <span class="status-label">Total Units</span>
                         <span class="status-value" id="curriculumCount">0</span>
                     </div>
                     <div class="status-item">
@@ -191,8 +190,8 @@
                         <h3 class="success-title">PDF Processed Successfully!</h3>
                         <p class="success-subtitle">Your textbook is ready for teaching</p>
                         <div class="success-actions">
-                            <button class="btn-primary" onclick="navigateToSection('curriculum')">
-                                View Curriculum
+                            <button class="btn-primary" onclick="navigateToSection('teach')">
+                                Start Teaching
                             </button>
                             <button class="btn-secondary" id="uploadAnotherBtn">
                                 Upload Another PDF
@@ -202,8 +201,8 @@
                 </div>
             </section>
 
-            <!-- Curriculum Section -->
-            <section id="curriculum" class="content-section">
+            <!-- Curriculum Section (Hidden) -->
+            <section id="curriculum" class="content-section" style="display: none !important;">
                 <div class="section-header">
                     <h1 class="section-title">Curriculum Overview</h1>
                     <p class="section-subtitle">Review the extracted teaching units from your textbook</p>
@@ -257,7 +256,7 @@
                     <div class="teaching-active" id="teachingActive" style="display: none;">
                         <div class="teaching-progress">
                             <div class="progress-header">
-                                <h3 class="progress-title" id="currentLessonTitle">Lesson 1: Introduction</h3>
+                                <h3 class="progress-title" id="currentLessonTitle">Unit 1</h3>
                                 <span class="progress-counter" id="lessonCounter">1 / 10</span>
                             </div>
                             <div class="progress-bar-large">

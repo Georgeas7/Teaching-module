@@ -414,9 +414,18 @@ class AutonomousTeacher:
                     bg_thread.start()
             
             # Get sentences for highlighting
+            # IMPORTANT: Always extract sentences, even if voice is disabled
+            # The frontend needs this for proper display
             sentences = []
             if self.tts_engine:
                 sentences = self.tts_engine.get_sentences(lecture)
+            else:
+                # Fallback: Simple sentence splitting when TTS is disabled
+                import re
+                clean_text = self._clean_lecture_for_display(lecture)
+                # Split on sentence boundaries
+                sentences = re.split(r'(?<=[.!?])\s+', clean_text)
+                sentences = [s.strip() for s in sentences if s.strip()]
             
             # Yield lesson start
             yield {

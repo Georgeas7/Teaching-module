@@ -205,15 +205,26 @@ class CurriculumExtractor:
             return curriculum
         
         # Pattern 2: Numbered sections "1. Title", "2. Title"
-        section_pattern = r'(?:^|\n)(\d+)\.\s+([A-Z][^\n]{10,80})(?:\n|$)'
+        # Match complete titles until newline or sentence end
+        section_pattern = r'(?:^|\n)(\d+)\.\s+([A-Z][^\n]+?)(?:\n|$)'
         matches = re.finditer(section_pattern, text)
         
         for match in matches:
             section_num = match.group(1)
             section_title = match.group(2).strip()
             
+            # Clean up title - remove trailing punctuation and page numbers
+            section_title = re.sub(r'\s+\d+\s*$', '', section_title)  # Remove trailing page numbers
+            section_title = re.sub(r'\s*\.\s*$', '', section_title)  # Remove trailing period
+            
             # Filter out likely non-headings
-            if not re.search(r'\d{2,}', section_title):  # Avoid dates, page numbers
+            # - Must be reasonable length (not too short, not too long)
+            # - Should not contain excessive numbers (likely page refs)
+            # - Should not be all numbers
+            if (10 <= len(section_title) <= 150 and  # Reasonable length
+                not re.search(r'\d{3,}', section_title) and  # No long number sequences
+                not section_title.replace(' ', '').isdigit()):  # Not all numbers
+                
                 curriculum.append({
                     'title': section_title,
                     'type': 'section',
@@ -289,16 +300,24 @@ class CurriculumExtractor:
             first_line = lines[0].strip()
             
             # Check if first line looks like a heading
-            if (len(first_line) > 10 and len(first_line) < 100 and
+            if (len(first_line) > 10 and len(first_line) < 150 and
                 first_line[0].isupper() and
                 not first_line.endswith('.') and
                 len(first_line.split()) >= 2):
                 
-                curriculum.append({
-                    'title': first_line,
-                    'type': 'section',
-                    'order': i + 1
-                })
+                # Clean up the title
+                cleaned_title = first_line.strip()
+                
+                # Remove trailing page numbers
+                cleaned_title = re.sub(r'\s+\d+\s*$', '', cleaned_title)
+                
+                # Only add if it's a complete sentence/phrase (ends with proper word)
+                if cleaned_title and not cleaned_title.endswith(('the', 'a', 'an', 'of', 'for', 'in', 'on', 'at')):
+                    curriculum.append({
+                        'title': cleaned_title,
+                        'type': 'section',
+                        'order': i + 1
+                    })
         
         # Deduplicate and limit
         seen = set()
