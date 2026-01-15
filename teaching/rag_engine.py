@@ -131,11 +131,11 @@ class RAGTeachingEngine:
         self,
         vector_database,
         embedding_generator,
-        llm_provider: str = "ollama",  # Changed default to ollama
+        llm_provider: str = "ollama",  
         llm_model: Optional[str] = None,
         top_k: int = 6,
         teaching_mode: str = "OFFLINE",
-        cache_dir: str = "./lectures"
+        cache_dir: str ="./lectures"
     ):
         """
         Initialize the RAG Teaching Engine.
@@ -156,10 +156,10 @@ class RAGTeachingEngine:
         self.teaching_mode = teaching_mode.upper()
         self.cache_dir = Path(cache_dir)
         
-        # Create cache directory
+        
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         
-        # Initialize LLM only if requested
+
         self.llm_client = None
         self.llm_model = llm_model
         
