@@ -109,6 +109,45 @@ class TTSEngine:
             f"voice={voice_gender}, voice_id={self.voice_id}"
         )
     
+    def start_persistent_piper(self):
+        """
+        Start Piper in persistent mode for the teaching session.
+        
+        LIFECYCLE:
+        - Call this ONCE when teaching session starts
+        - Piper process stays alive for entire session
+        - ONNX model loads ONLY ONCE (massive performance gain)
+        - Cleans up old chunk WAV files (TTL: 3 hours)
+        
+        MUST be called before using _generate_audio_no_cache() for chunks.
+        """
+        if self.piper_tts:
+            try:
+                # Clean up old chunk files from previous sessions
+                if self.pdf_hash:
+                    chunks_dir = self.cache_dir / "chunks_tmp"
+                    self.piper_tts.cleanup_old_chunks(chunks_dir, ttl_hours=3)
+                
+                self.piper_tts.start_persistent_mode()
+                logger.info("✓ Persistent Piper mode activated for teaching session")
+            except Exception as e:
+                logger.error(f"Failed to start persistent Piper: {e}")
+    
+    def stop_persistent_piper(self):
+        """
+        Stop persistent Piper process gracefully.
+        
+        PHASE 2 LIFECYCLE:
+        - Call this when teaching session ends OR is interrupted
+        - Ensures clean shutdown, no zombie processes
+        """
+        if self.piper_tts:
+            try:
+                self.piper_tts.stop_persistent_mode()
+                logger.info("✓ Persistent Piper mode stopped")
+            except Exception as e:
+                logger.error(f"Error stopping persistent Piper: {e}")
+    
     def _initialize_audio(self):
         """Initialize pygame mixer for audio playback."""
         try:
@@ -213,6 +252,133 @@ class TTSEngine:
                 return None
         else:
             logger.warning("No TTS engine available for sentence audio")
+            return None
+    
+    def _generate_audio_no_cache(self, text: str) -> Optional[Path]:
+        """
+        Generate audio WITHOUT caching (Phase 1 interruption strategy).
+        
+        CRITICAL FOR PHASE 1:
+        - Bypasses ALL caching (sentence-level and lesson-level).
+        - Generates fresh audio for each chunk.
+        - Uses temp files that are cleaned up after playback.
+        - This ensures chunks are small and interruption is responsive.
+        
+        Why bypass cache:
+        - Cached audio is for full sentences (too long to interrupt).
+        - Chunks are 4-6 words (very short, fast to generate).
+        - Cache would provide no benefit for tiny chunks.
+        - Simpler to generate on-the-fly than manage chunk cache.
+        
+        Args:
+            text: Text chunk to convert to speech (4-6 words)
+            
+        Returns:
+            Path to temporary audio file, or None if failed
+        """
+        if not text or not text.strip():
+            logger.warning("Empty text provided for audio generation")
+            return None
+        
+        # Clean text for TTS
+        clean_text = self._clean_text_for_tts(text)
+        
+        # Use temp file (no caching)
+        import tempfile
+        import hashlib
+        
+        # Generate unique temp filename
+        text_hash = hashlib.md5(text.encode('utf-8')).hexdigest()[:8]
+        
+        # Try Inworld API first
+        if self.api_key:
+            try:
+                headers = {
+                    "Authorization": f"Basic {self.api_key}",
+                    "Content-Type": "application/json"
+                }
+                
+                payload = {
+                    "text": clean_text,
+                    "voiceId": self.voice_id,
+                    "modelId": self.model_id
+                }
+                
+                logger.debug(f"🌐 Generating chunk audio (no cache): {text[:30]}...")
+                
+                response = requests.post(self.api_url, json=payload, headers=headers, timeout=30)
+                response.raise_for_status()
+                
+                result = response.json()
+                audio_content = base64.b64decode(result['audioContent'])
+                
+                # Save to temp file (NOT cache)
+                temp_file = tempfile.NamedTemporaryFile(
+                    delete=False, 
+                    suffix=f'_chunk_{text_hash}.mp3',
+                    dir=tempfile.gettempdir()
+                )
+                temp_file.write(audio_content)
+                temp_file.close()
+                
+                logger.debug(f"✓ Chunk audio generated: {len(audio_content)} bytes")
+                return Path(temp_file.name)
+                
+            except (requests.exceptions.RequestException, Exception) as e:
+                logger.debug(f"Inworld API failed for chunk: {e}")
+                # Fall through to Piper fallback
+        
+        # Piper fallback - FILE-BASED PERSISTENT MODE for fast chunk synthesis
+        if self.piper_tts:
+            try:
+                # CHUNK STORAGE STRATEGY:
+                # - Store in data/audio_cache/{pdf_hash}/chunks_tmp/
+                # - Use UUID-based filenames (NOT semantic cache)
+                # - TTL cleanup removes old chunks (3 hours)
+                # - Chunks are NEVER reused (ephemeral runtime audio)
+                
+                import uuid
+                
+                if self.pdf_hash:
+                    # PDF-specific chunks directory
+                    chunks_dir = self.cache_dir / "chunks_tmp"
+                    chunks_dir.mkdir(parents=True, exist_ok=True)
+                    chunk_filename = f"chunk_{uuid.uuid4().hex[:12]}.wav"
+                    chunk_path = chunks_dir / chunk_filename
+                else:
+                    # Fallback to system temp if no PDF context
+                    import tempfile
+                    temp_file = tempfile.NamedTemporaryFile(
+                        delete=False,
+                        suffix=f'_chunk_{text_hash}.wav',
+                        dir=tempfile.gettempdir()
+                    )
+                    temp_file.close()
+                    chunk_path = Path(temp_file.name)
+                
+                # FILE-BASED PERSISTENT MODE: Use persistent Piper process
+                # Model is already loaded, no startup overhead
+                # Generates WAV via file output (not stdout parsing)
+                # Falls back to one-shot mode if persistent not started
+                if hasattr(self.piper_tts, 'piper_process') and self.piper_tts.piper_process:
+                    success = self.piper_tts.generate_chunk_persistent(clean_text, chunk_path)
+                else:
+                    # Fallback to legacy one-shot mode
+                    logger.debug("Persistent mode not active, using one-shot Piper")
+                    success = self.piper_tts.generate(clean_text, chunk_path)
+                
+                if success and chunk_path.exists():
+                    logger.debug(f"✓ Piper generated chunk audio: {chunk_path.name}")
+                    return chunk_path
+                else:
+                    logger.warning(f"Piper failed to generate chunk audio")
+                    return None
+            
+            except Exception as e:
+                logger.warning(f"Piper TTS failed for chunk: {e}")
+                return None
+        else:
+            logger.warning("No TTS engine available for chunk audio")
             return None
     
     def speak_text(self, text: str, sentence_by_sentence: bool = True):

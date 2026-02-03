@@ -360,13 +360,29 @@ def start_teaching():
 
 @app.route('/api/teach/stop', methods=['POST'])
 def stop_teaching():
-    """Stop the current teaching session."""
+    """Stop the current teaching session.
+    
+    PHASE 1 INTERRUPTION:
+    - Sets teaching_stopped flag (for API server loop).
+    - Sets teacher's teaching_state to INTERRUPTED (for chunk-based playback).
+    - Teacher will stop after current chunk finishes.
+    - Frontend receives audio_stopped event when audio actually stops.
+    """
     try:
         app_state['teaching_stopped'] = True
         app_state['teaching_paused'] = False
-        return jsonify({'status': 'stopped'})
+        
+        # CRITICAL: Set teacher's interruption state
+        # This allows chunk-based playback to detect and stop gracefully
+        if app_state.get('current_teacher'):
+            from teaching.autonomous_teacher import TeachingState
+            app_state['current_teacher'].teaching_state = TeachingState.INTERRUPTED
+            print("🛑 Interruption signal sent to teacher (chunk-based stop)")
+        
+        return jsonify({'status': 'stopping'})  # Changed from 'stopped' to 'stopping'
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
 
 @app.route('/api/teach/pause', methods=['POST'])
 def pause_teaching():

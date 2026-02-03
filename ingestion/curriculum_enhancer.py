@@ -30,8 +30,7 @@ class CurriculumEnhancer:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         
-        # Curriculum enhancement is disabled due to Gemini API incompatibilities
-        # The system will use the original extracted curriculum
+        
         self.api_key = None
         self.gemini_model = None
         self.gemini_available = False
@@ -82,22 +81,22 @@ class CurriculumEnhancer:
             logger.warning(f"  - {reason}")
         
         if not self.gemini_available:
-            logger.warning("⚠️ Gemini not available. Using original curriculum.")
+            logger.warning("Using original curriculum.")
             return sections
         
-        logger.info("🤖 Triggering Gemini enhancement...")
+        logger.info("Triggering Gemini enhancement...")
         enhanced = self._generate_with_gemini(document_text)
         
         if enhanced:
             try:
                 with open(cache_file, 'w', encoding='utf-8') as f:
                     json.dump(enhanced, f, indent=2)
-                logger.info(f"💾 Cached enhanced curriculum")
+                logger.info(f"Cached enhanced curriculum")
             except Exception:
                 pass
             return enhanced
         
-        logger.warning("⚠️ Enhancement failed. Using original curriculum.")
+        logger.warning("Enhancement failed. Using original curriculum.")
         return sections
     
     def _validate_quality(self, sections: List[Dict[str, str]]) -> tuple:

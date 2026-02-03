@@ -285,7 +285,7 @@ with tab2:
         st.warning("Please upload and process a textbook first.")
     else:
         if st.session_state.curriculum:
-            st.success(f"✅ Curriculum extracted: {len(st.session_state.curriculum)} teaching units")
+            st.success(f" Curriculum extracted: {len(st.session_state.curriculum)} teaching units")
             
             st.markdown("### Teaching Units:")
             
@@ -406,10 +406,10 @@ with tab3:
                     pass
             
             # Completion
-            st.success("✅ Autonomous teaching session complete!")
+            st.success("Autonomous teaching session complete!")
             st.balloons()
             st.session_state.teaching_started = False
 
 # Footer
 st.markdown("---")
-st.markdown("🧠 Senku – Autonomous AI Teacher")
+st.markdown("Senku – Autonomous AI Teacher")
