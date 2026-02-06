@@ -207,6 +207,10 @@ class AutonomousTeacher:
         self.tts_engine = None
         self.voice_enabled = False
         
+        # Wake-word listener (Phase 2)
+        self.wake_word_listener = None
+        self.wake_word_enabled = False
+        
         logger.info(
             f"AutonomousTeacher initialized: {len(curriculum)} units, "
             f"model={ollama_model}, cache_dir={self.cache_dir}"
@@ -248,6 +252,93 @@ class AutonomousTeacher:
         
         self.voice_enabled = False
         logger.info("🔇 Voice output disabled")
+    
+    def enable_wake_word(self, wake_phrase: str = "hey teacher"):
+        """
+        Enable wake-word detection for student interruptions.
+        
+        Args:
+            wake_phrase: The phrase to detect (default: "hey teacher")
+        """
+        try:
+            from teaching.wake_word_listener import WakeWordListener
+            
+            # Create wake-word listener with callback
+            self.wake_word_listener = WakeWordListener(
+                wake_phrase=wake_phrase,
+                on_wake_word=self._on_wake_word_detected
+            )
+            
+            # Start listening
+            self.wake_word_listener.start_listening()
+            self.wake_word_enabled = True
+            
+            logger.info(f"🎤 Wake-word detection enabled: '{wake_phrase}'")
+            
+        except Exception as e:
+            logger.error(f"Failed to enable wake-word detection: {e}")
+            logger.warning("Teaching will continue without wake-word detection")
+            self.wake_word_enabled = False
+    
+    def disable_wake_word(self):
+        """Disable wake-word detection."""
+        if self.wake_word_listener:
+            self.wake_word_listener.stop_listening()
+            self.wake_word_listener = None
+        
+        self.wake_word_enabled = False
+        logger.info("🎤 Wake-word detection disabled")
+    
+    def _on_wake_word_detected(self):
+        """
+        Callback triggered when wake word is detected.
+        
+        This method:
+        1. Triggers soft pause (calls interrupt())
+        2. Speaks acknowledgment: "Yes, please."
+        3. Enters listening state (placeholder for next phase)
+        """
+        logger.info("🎤 Wake word detected - triggering soft pause")
+        
+        # Trigger the existing soft pause logic
+        self.interrupt()
+        
+        # Speak acknowledgment (non-interruptible, not part of lecture)
+        if self.voice_enabled and self.tts_engine:
+            try:
+                logger.info("  Speaking acknowledgment: 'Yes, please.'")
+                
+                # Generate and play acknowledgment
+                # This is a simple, fixed response - not part of the lecture
+                acknowledgment = "Yes, please."
+                audio_file = self.tts_engine._generate_audio_no_cache(acknowledgment)
+                
+                if audio_file:
+                    import pygame
+                    import os
+                    
+                    # Play acknowledgment
+                    pygame.mixer.music.load(str(audio_file))
+                    pygame.mixer.music.play()
+                    
+                    # Wait for it to finish (non-interruptible)
+                    while pygame.mixer.music.get_busy():
+                        pygame.time.Clock().tick(10)
+                    
+                    # Cleanup
+                    try:
+                        os.unlink(audio_file)
+                    except:
+                        pass
+                    
+                    logger.info("  ✓ Acknowledgment spoken")
+                
+            except Exception as e:
+                logger.error(f"  Failed to speak acknowledgment: {e}")
+        
+        # Enter listening state (placeholder for next phase)
+        logger.info("  Entering LISTENING state (Q&A not implemented yet)")
+        # TODO Phase 3: Implement question answering here
     
     def teach_entire_curriculum(self) -> Generator[Dict[str, str], None, None]:
         """
@@ -451,6 +542,14 @@ class AutonomousTeacher:
                 logger.warning(f"Failed to start persistent Piper: {e}")
                 logger.info("Will fall back to one-shot mode per chunk")
         
+        # PHASE 2: Start wake-word listener for student interruptions
+        if self.voice_enabled:
+            try:
+                self.enable_wake_word(wake_phrase="hey teacher")
+            except Exception as e:
+                logger.warning(f"Failed to start wake-word listener: {e}")
+                logger.info("Teaching will continue without wake-word detection")
+        
         total_units = len(self.curriculum)
         
         # Background generation state
@@ -579,23 +678,39 @@ class AutonomousTeacher:
                     
                     # Speak each sentence and yield progress
                     # PHASE 1 INTERRUPTION: Chunk-based playback for responsive stopping
-                    for idx, sentence in enumerate(sentences):
+                    # PHASE 1 RESUME: Restart interrupted sentence from beginning
+                    idx = 0
+                    while idx < len(sentences):
+                        sentence = sentences[idx]
                         if sentence.strip():
                             # Update current sentence index (for interruption tracking)
                             self.current_sentence_index = idx
                             
                             # Check if we're interrupted BEFORE starting sentence
-                            # For Phase 1: hard stop (no resume yet)
+                            # PHASE 1 RESUME: Wait during interruption, then restart this sentence
                             if self.teaching_state == TeachingState.INTERRUPTED:
-                                logger.info(f"  🛑 Teaching interrupted before sentence {idx}")
-                                # Emit explicit audio_stopped event
+                                logger.info(f"  ⏸️  Paused at sentence {idx}")
+                                # Emit pause event
                                 yield {
-                                    'type': 'audio_stopped',
-                                    'message': 'Audio playback stopped',
-                                    'stopped_at_sentence': idx,
+                                    'type': 'paused',
+                                    'message': 'Teaching paused',
+                                    'paused_at_sentence': idx,
                                     'unit_number': i
                                 }
-                                break  # Exit sentence loop
+                                
+                                # Wait until resumed (teaching_state changes back to TEACHING)
+                                while self.teaching_state == TeachingState.INTERRUPTED:
+                                    time.sleep(0.5)  # Check every 500ms
+                                
+                                # Resumed! Log and continue from this sentence
+                                logger.info(f"  ▶️  Resumed at sentence {idx}")
+                                yield {
+                                    'type': 'resumed',
+                                    'message': 'Teaching resumed',
+                                    'resumed_at_sentence': idx,
+                                    'unit_number': i
+                                }
+                                # Continue to speak this sentence from the beginning
                             
                             # Yield sentence start (for bold highlighting)
                             yield {
@@ -674,20 +789,35 @@ class AutonomousTeacher:
                                         except:
                                             pass
                             
-                            # If interrupted during chunks, emit audio_stopped and exit
+                            # If interrupted during chunks, wait and restart sentence
                             if chunk_interrupted:
-                                logger.info(f"  🛑 Audio stopped mid-sentence {idx+1}")
-                                # CRITICAL: Emit audio_stopped event AFTER audio actually stops
-                                # Frontend waits for this event before updating UI
+                                logger.info(f"  ⏸️  Paused mid-sentence {idx+1} at chunk {chunk_idx+1}/{len(chunks)}")
+                                # Emit pause event
                                 yield {
-                                    'type': 'audio_stopped',
-                                    'message': 'Audio playback stopped mid-sentence',
-                                    'stopped_at_sentence': idx,
-                                    'stopped_at_chunk': chunk_idx + 1,
+                                    'type': 'paused',
+                                    'message': 'Teaching paused mid-sentence',
+                                    'paused_at_sentence': idx,
+                                    'paused_at_chunk': chunk_idx + 1,
                                     'total_chunks': len(chunks),
                                     'unit_number': i
                                 }
-                                break  # Exit sentence loop
+                                
+                                # Wait until resumed
+                                while self.teaching_state == TeachingState.INTERRUPTED:
+                                    time.sleep(0.5)
+                                
+                                # Resumed! Restart this sentence from the beginning
+                                logger.info(f"  ▶️  Resumed - restarting sentence {idx+1} from beginning")
+                                yield {
+                                    'type': 'resumed',
+                                    'message': 'Teaching resumed - restarting sentence',
+                                    'resumed_at_sentence': idx,
+                                    'unit_number': i
+                                }
+                                
+                                # Restart the sentence by NOT incrementing idx
+                                # The while loop will process this sentence again
+                                continue  # Skip to next while iteration (same idx)
                             
                             # Yield sentence end (to remove bold)
                             yield {
@@ -704,6 +834,9 @@ class AutonomousTeacher:
                             
                             # Small pause between sentences
                             time.sleep(0.2)
+                        
+                        # Move to next sentence
+                        idx += 1
                     
                 except Exception as e:
                     logger.error(f"  ✗ Voice output failed: {e}")
@@ -728,11 +861,26 @@ class AutonomousTeacher:
         self.teaching_complete = True
         
         # PHASE 2: Stop persistent Piper process (clean shutdown)
+        # CRITICAL: Only stop Piper if teaching completed normally
+        # Do NOT stop Piper if we're in INTERRUPTED state (soft pause)
         if self.voice_enabled and self.tts_engine:
+            if self.teaching_state == TeachingState.TEACHING:
+                # Normal completion - stop Piper
+                try:
+                    self.tts_engine.stop_persistent_piper()
+                    logger.info("  ✓ Piper stopped (normal completion)")
+                except Exception as e:
+                    logger.warning(f"Error stopping persistent Piper: {e}")
+            else:
+                # Interrupted/paused - keep Piper alive
+                logger.info("  ✓ Piper preserved (teaching interrupted/paused)")
+        
+        # PHASE 2: Stop wake-word listener
+        if self.wake_word_enabled:
             try:
-                self.tts_engine.stop_persistent_piper()
+                self.disable_wake_word()
             except Exception as e:
-                logger.warning(f"Error stopping persistent Piper: {e}")
+                logger.warning(f"Error stopping wake-word listener: {e}")
         
         logger.info("\n" + "=" * 60)
         logger.info("✅ AUTONOMOUS TEACHING SESSION COMPLETE")
@@ -1047,17 +1195,28 @@ Let's move on to the next lesson."""
     
     def interrupt(self):
         """
-        Interrupt the teacher immediately.
+        Interrupt the teacher immediately (SOFT PAUSE).
         
-        This method:
-        1. Stops audio playback immediately (hard stop)
-        2. Saves the current sentence index for later resume
-        3. Sets state to INTERRUPTED
+        PHASE 1 BEHAVIOR - SOFT PAUSE:
+        This method implements a SOFT interruption that:
+        1. Stops audio playback immediately
+        2. Breaks out of chunk-generation loop
+        3. Preserves current sentence index for resume
+        4. KEEPS Piper process alive (no process termination)
+        
+        This is designed for student interruptions where:
+        - Teaching will resume shortly
+        - Piper process should stay warm
+        - ONNX model should NOT be reloaded
+        
+        CRITICAL CHANGE FROM PREVIOUS VERSION:
+        - OLD: Called stop_persistent_piper() → killed Piper process
+        - NEW: Calls pause_speaking() → keeps Piper alive
         
         Can be called at ANY moment during teaching.
         
-        CRITICAL FIX: This method now aggressively stops audio at multiple levels:
-        - Calls tts_engine.stop() (which stops pygame.mixer.music)
+        MULTI-LEVEL AUDIO STOP:
+        - Calls tts_engine.pause_speaking() (soft pause, Piper alive)
         - ALSO directly calls pygame.mixer.music.stop() as failsafe
         - Sets state to INTERRUPTED (teaching loop will detect and break)
         
@@ -1067,14 +1226,15 @@ Let's move on to the next lesson."""
             logger.warning("Teacher is already interrupted")
             return
         
-        logger.info("🛑 INTERRUPTING TEACHER")
+        logger.info("🛑 INTERRUPTING TEACHER (SOFT PAUSE)")
         
-        # CRITICAL FIX: Stop audio at multiple levels for immediate response
+        # CRITICAL: Use SOFT PAUSE instead of hard stop
+        # This keeps Piper process alive for quick resume
         
-        # Level 1: Stop via TTS engine (clean approach)
+        # Level 1: Soft pause via TTS engine (keeps Piper alive)
         if self.voice_enabled and self.tts_engine:
-            self.tts_engine.stop()
-            logger.info("  ✓ TTS engine stopped")
+            self.tts_engine.pause_speaking()
+            logger.info("  ✓ Audio paused (Piper still alive)")
         
         # Level 2: FAILSAFE - Directly stop pygame mixer (in case TTS engine has delay)
         # This ensures audio stops IMMEDIATELY even if called from outside teaching loop
@@ -1090,18 +1250,14 @@ Let's move on to the next lesson."""
         self.interrupted_sentence_index = self.current_sentence_index
         logger.info(f"  ✓ Saved sentence index: {self.interrupted_sentence_index}")
         
-        # PHASE 2: Stop persistent Piper process on interruption
-        # Ensures clean shutdown, no zombie processes
-        if self.voice_enabled and self.tts_engine:
-            try:
-                self.tts_engine.stop_persistent_piper()
-                logger.info("  ✓ Persistent Piper stopped")
-            except Exception as e:
-                logger.debug(f"  Error stopping persistent Piper: {e}")
+        # REMOVED: stop_persistent_piper() call
+        # Piper process stays alive for entire teaching session
+        # Only stop Piper on explicit "Stop Teaching" or session end
         
         # Update state (teaching loop will detect this and break out of playback)
         self.teaching_state = TeachingState.INTERRUPTED
-        logger.info("  ✓ State: INTERRUPTED")
+        logger.info("  ✓ State: INTERRUPTED (Piper process preserved)")
+    
     
     def resume(self):
         """
@@ -1151,6 +1307,64 @@ Let's move on to the next lesson."""
             'progress_percent': (self.current_unit / len(self.curriculum) * 100) 
                                if self.curriculum else 0
         }
+    
+    def stop_teaching(self):
+        """
+        Stop the teaching session completely (HARD STOP).
+        
+        HARD STOP for explicit "Stop Teaching" action:
+        This method:
+        1. Stops audio playback immediately
+        2. Terminates the Piper TTS process
+        3. Unloads ONNX model
+        4. Sets state to INTERRUPTED
+        5. Marks teaching as complete
+        
+        Use this for:
+        - Explicit user "Stop Teaching" button
+        - End of teaching session
+        - Fatal errors requiring full cleanup
+        
+        Do NOT use this for:
+        - Student interruptions (use interrupt() instead)
+        - Temporary pauses (use interrupt() instead)
+        
+        CRITICAL DIFFERENCE from interrupt():
+        - interrupt() = SOFT PAUSE (Piper stays alive)
+        - stop_teaching() = HARD STOP (Piper dies)
+        """
+        logger.info("⏹️  STOPPING TEACHING SESSION (HARD STOP)")
+        
+        # Stop audio playback
+        if self.voice_enabled and self.tts_engine:
+            try:
+                self.tts_engine.pause_speaking()
+                logger.info("  ✓ Audio stopped")
+            except Exception as e:
+                logger.debug(f"  Error stopping audio: {e}")
+        
+        # Failsafe: Direct pygame stop
+        try:
+            import pygame
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+                logger.info("  ✓ Pygame audio stopped (failsafe)")
+        except Exception as e:
+            logger.debug(f"  Pygame failsafe stop failed: {e}")
+        
+        # CRITICAL: Terminate Piper process (HARD STOP)
+        if self.voice_enabled and self.tts_engine:
+            try:
+                self.tts_engine.stop_persistent_piper()
+                logger.info("  ✓ Piper process terminated")
+            except Exception as e:
+                logger.debug(f"  Error stopping Piper: {e}")
+        
+        # Update state
+        self.teaching_state = TeachingState.INTERRUPTED
+        self.teaching_complete = True
+        logger.info("  ✓ Teaching session ended")
+
 
 
 def create_autonomous_teacher(

@@ -63,7 +63,7 @@ class CurriculumEnhancer:
     ) -> List[Dict[str, str]]:
         cache_file = self.cache_dir / f"{pdf_hash}_enhanced.json"
         if cache_file.exists():
-            logger.info("📦 Loading enhanced curriculum from cache")
+            logger.info(" Loading enhanced curriculum from cache")
             try:
                 with open(cache_file, 'r', encoding='utf-8') as f:
                     return json.load(f)

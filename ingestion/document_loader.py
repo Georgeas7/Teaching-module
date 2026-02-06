@@ -28,7 +28,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-class DocumentLoader:
+class DocumentLoader: 
     """
     Load documents from various sources for ingestion into the RAG system.
     

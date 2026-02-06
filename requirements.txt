@@ -38,6 +38,10 @@ flask-cors>=4.0.0
 # Text-to-Speech (Offline)
 pygame>=2.5.0  # Audio playback for Inworld TTS
 
+# Wake-Word Detection (Offline)
+vosk>=0.3.45  # Lightweight offline speech recognition
+pyaudio>=0.2.13  # Microphone input
+
 # Utilities
 numpy>=1.24.0
 pandas>=2.0.0

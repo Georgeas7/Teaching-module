@@ -133,13 +133,44 @@ class TTSEngine:
             except Exception as e:
                 logger.error(f"Failed to start persistent Piper: {e}")
     
+    def pause_speaking(self):
+        """
+        Pause current audio playback WITHOUT stopping Piper process.
+        
+        SOFT PAUSE for student interruptions:
+        - Stops pygame audio playback immediately
+        - Does NOT terminate Piper process (keeps it alive)
+        - Does NOT unload ONNX model
+        - Allows quick resume without startup overhead
+        
+        Use this for:
+        - Student interruptions ("Hey teacher")
+        - Temporary pause during teaching
+        - Any scenario where teaching will resume soon
+        
+        Do NOT use this for:
+        - End of teaching session (use stop_persistent_piper instead)
+        - Fatal errors (use stop_persistent_piper instead)
+        """
+        try:
+            pygame.mixer.music.stop()
+            logger.info("🔇 Audio paused (Piper process still alive)")
+        except Exception as e:
+            logger.error(f"Failed to pause audio: {e}")
+    
     def stop_persistent_piper(self):
         """
         Stop persistent Piper process gracefully.
         
-        PHASE 2 LIFECYCLE:
-        - Call this when teaching session ends OR is interrupted
+        HARD STOP for session termination:
+        - Call this when teaching session ends completely
+        - Call this for explicit "Stop Teaching" action
+        - Call this for fatal Piper failure recovery
         - Ensures clean shutdown, no zombie processes
+        
+        Do NOT call this for:
+        - Student interruptions (use pause_speaking instead)
+        - Temporary pauses (use pause_speaking instead)
         """
         if self.piper_tts:
             try:
