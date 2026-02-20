@@ -37,10 +37,16 @@ flask-cors>=4.0.0
 
 # Text-to-Speech (Offline)
 pygame>=2.5.0  # Audio playback for Inworld TTS
+pyttsx3>=2.90  # Windows SAPI TTS for immediate wake word acknowledgement
 
-# Wake-Word Detection (Offline)
-vosk>=0.3.45  # Lightweight offline speech recognition
+# Wake-Word Detection (Offline - Porcupine)
+pvporcupine>=3.0.0  # Picovoice Porcupine for "hey teacher" wake-word detection
 pyaudio>=0.2.13  # Microphone input
+
+# Question Capture (Phase 2 - Whisper ASR)
+openai-whisper>=20231117  # Whisper for transcribing student questions
+torch>=2.0.0  # Required for Whisper and Silero VAD
+sounddevice>=0.4.6  # Audio recording with streaming support (Phase 2)
 
 # Utilities
 numpy>=1.24.0

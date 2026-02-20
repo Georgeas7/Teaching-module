@@ -1,277 +1,172 @@
-# 🧠 Senku - Autonomous AI Teacher
-
-**Transform textbooks into engaging, autonomous classroom experiences**
-
-Senku is an AI-powered autonomous teaching system that brings the best of classroom teaching to digital learning. Unlike traditional chatbots or Q&A systems, Senku actively teaches entire textbooks with natural speech, structured curriculum, and intelligent pacing—just like a real teacher.
+# 🧠 Senku — Autonomous AI Teacher  
+### Complete Setup Guide
 
 ---
 
-## 🎯 Why Classroom Teaching?
+## 📋 What You Need (Before Starting)
 
-### The Problem with Current AI Learning Tools
-Most AI learning tools (ChatGPT, Grok, etc.) are **reactive**—they wait for you to ask questions. This approach has fundamental limitations:
-
-- ❌ **No structured learning path** - Students don't know what they don't know
-- ❌ **Passive engagement** - Requires constant user input and motivation
-- ❌ **Fragmented knowledge** - Learning happens in disconnected chunks
-- ❌ **No curriculum planning** - Missing the big picture and learning progression
-
-### Why Senku's Classroom Approach is Superior
-
-✅ **Autonomous Teaching** - Senku actively teaches you, not the other way around  
-✅ **Structured Curriculum** - Automatically extracts and follows a logical learning path  
-✅ **Natural Classroom Experience** - Engaging voice, pacing, and delivery like a real teacher  
-✅ **Complete Coverage** - Teaches entire textbooks systematically, nothing gets missed  
-✅ **Intelligent Pacing** - Pauses, emphasis, and rhythm designed for comprehension  
-✅ **Offline-First** - Works completely offline with local AI models and TTS  
-
-> **Think of it this way:** Would you rather ask a book questions, or have an expert teacher guide you through it? Senku is the latter.
+| Tool | Purpose | Free? |
+|------|---------|-------|
+| Python 3.10 / 3.11 | Run the project | ✅ |
+| Ollama + Mistral 7B | The AI brain (offline LLM) | ✅ |
+| Piper TTS | Teacher's voice (offline) | ✅ |
+| Picovoice Porcupine key | Wake-word detection ("computer") | ✅ Free tier |
+| Google Gemini API key | Text embeddings for the PDF | ✅ Free tier |
 
 ---
 
-## 🚀 Quick Start
+## Step 1 — Install Python
 
-### Prerequisites
+Download **Python 3.10 or 3.11**: https://www.python.org/downloads/
 
-- Python 3.8 or higher
-- Git
-- 4GB+ RAM recommended
+> ⚠️ During install, **check "Add Python to PATH"**.
 
-### Installation
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/aswinms926/Tutor.git
-   cd Tutor/senku
-   ```
-
-2. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. **Set up environment variables**
-   
-   Create a `.env` file in the `senku` folder:
-   ```env
-   # Required: Gemini API for curriculum extraction and lecture generation
-   GEMINI_API_KEY=your_gemini_api_key_here
-   
-   # Optional: Inworld AI for premium TTS
-   # If not provided or if API fails, system automatically uses offline Piper TTS
-   INWORLD_API_KEY=your_inworld_api_key_here
-   INWORLD_API_SECRET=your_inworld_api_secret_here
-   ```
-
-   **Get your API keys:**
-   - **Gemini API (Required)**: [https://makersuite.google.com/app/apikey](https://makersuite.google.com/app/apikey)
-   - **Inworld AI (Optional)**: [https://studio.inworld.ai/](https://studio.inworld.ai/)
-   
-   > **Note:** Senku works completely offline for TTS! If Inworld API is unavailable or fails, the system automatically falls back to offline Piper TTS. Your teaching sessions will continue uninterrupted.
-
-4. **Run the application**
-   ```bash
-   python api_server.py
-   ```
-
-5. **Open your browser**
-   
-   Navigate to: [http://localhost:5000](http://localhost:5000)
+Verify it works:
+```powershell
+python --version
+```
 
 ---
 
-## 📖 How to Use
+## Step 2 — Clone the Project
 
-### Step 1: Upload a Textbook
-- Drag and drop any PDF textbook into the upload zone
-- Senku will process it and extract the curriculum automatically
-- Supports textbooks of any size (tested with 500-700 page books)
-
-### Step 2: Review Curriculum
-- View the automatically extracted chapters and topics
-- See the structured learning path Senku will follow
-
-### Step 3: Start Autonomous Teaching
-- Click "Start Autonomous Teaching"
-- Sit back and learn as Senku teaches the entire curriculum
-- Natural voice with intelligent pacing and emphasis
-- Follow along with synchronized text highlighting
-
-### Controls
-- **Pause/Resume** - Take breaks when needed
-- **Stop** - End the session and upload a new textbook
+```powershell
+git clone <your-repo-url>
+cd senku
+```
 
 ---
 
-## 🏗️ Architecture
+## Step 3 — Install Ollama (Offline AI)
+
+1. Download and install from: https://ollama.com
+2. Pull the AI model (this downloads ~4 GB, do it once):
+```powershell
+ollama pull mistral:7b
+```
+3. Start the server — **keep this terminal open while using the app**:
+```powershell
+ollama serve
+```
+> ✅ You'll see: `Listening on 127.0.0.1:11434`
+
+---
+
+## Step 4 — Install Piper TTS (Teacher's Voice)
+
+Piper is an external exe — it must be placed at exactly `D:\piper\`.
+
+1. Download the Windows binary from:  
+   https://github.com/rhasspy/piper/releases  
+   → Get `piper_windows_amd64.zip`
+
+2. Extract it so you have:
+   ```
+   D:\piper\piper.exe
+   ```
+
+3. Download a voice model from:  
+   https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/kusal/medium  
+   → Download both files:
+   - `en_US-kusal-medium.onnx`
+   - `en_US-kusal-medium.onnx.json`
+
+4. Place them at:
+   ```
+   D:\piper\voices\en_US-kusal-medium.onnx
+   D:\piper\voices\en_US-kusal-medium.onnx.json
+   ```
+
+> ⚠️ The paths above are **hardcoded** in the app. The folder structure must match exactly.
+
+---
+
+## Step 5 — Get Your Free API Keys
+
+### Gemini API Key (for PDF embeddings)
+1. Go to: https://aistudio.google.com/app/apikey
+2. Sign in with your Google account → click **"Create API Key"**
+3. Copy the key
+
+### Porcupine Access Key (for wake-word "computer")
+1. Go to: https://console.picovoice.ai/signup
+2. Create a free account → copy your **Access Key** from the dashboard
+
+---
+
+## Step 6 — Configure the .env File
+
+Open the `.env` file in the project root and fill in your keys:
+
+```env
+GEMINI_API_KEY=paste_your_gemini_key_here
+PORCUPINE_ACCESS_KEY=paste_your_porcupine_key_here
+DEBUG=False
+LOG_LEVEL=INFO
+```
+
+> 🔒 Never share this file — it contains your private API keys.
+
+---
+
+## Step 7 — Set Up Python Environment
+
+Open a terminal **inside the `senku` folder** and run:
+
+```powershell
+python -m venv venv
+.\venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+> ⏳ This takes a few minutes — it installs PyTorch, Whisper, ChromaDB, etc.
+
+---
+
+## Step 8 — Add a PDF Textbook
+
+Drop any textbook PDF into the `data/` folder:
 
 ```
 senku/
-├── api_server.py          # Flask API server
-├── senku.py              # Main entry point
-├── config.py             # Configuration management
-├── requirements.txt      # Python dependencies
-│
-├── ingestion/            # PDF processing & curriculum extraction
-│   ├── pdf_processor.py
-│   └── curriculum_extractor.py
-│
-├── teaching/             # Autonomous teaching engine
-│   ├── autonomous_teacher.py
-│   ├── lecture_generator.py
-│   └── tts_engine.py
-│
-├── vector_store/         # RAG system for context-aware teaching
-│   └── chroma_store.py
-│
-├── web/                  # Modern web interface
-│   ├── index.html
-│   ├── app.js
-│   └── styles.css
-│
-└── data/                 # Storage
-    ├── audio_cache/      # Cached TTS audio
-    └── chroma_db/        # Vector database
+  data/
+    your_textbook.pdf   ← place it here
 ```
 
 ---
 
-## 🔌 Dashboard Integration
+## Step 9 — Run the App
 
-Want to integrate Senku into your existing classroom dashboard or LMS?
+Make sure Ollama is running (`ollama serve` in a separate terminal), then:
 
-**See [INTEGRATION.md](INTEGRATION.md) for complete integration documentation**, including:
-
-- ✅ REST API reference
-- ✅ React/JavaScript examples
-- ✅ Python/Flask backend integration
-- ✅ Complete working examples
-- ✅ Security best practices
-- ✅ Attendance tracking integration
-
-**Quick Start:**
-```javascript
-// Start teaching session from your dashboard
-const response = await fetch('http://localhost:5000/api/teach', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ pdf_hash: 'your_pdf_hash', voice_enabled: true })
-});
+```powershell
+python senku.py
 ```
 
----
-
-## 🎨 Features
-
-### 🤖 Autonomous Teaching
-- Teaches entire textbooks without user intervention
-- Follows extracted curriculum systematically
-- Natural classroom-like delivery
-
-### 🎯 Smart Curriculum Extraction
-- Automatically identifies chapters, sections, and topics
-- Creates a structured learning path
-- Adapts to different textbook formats
-
-### 🔊 Expressive Voice
-- Natural speech with pauses and emphasis
-- Offline TTS fallback for privacy
-- Audio caching for instant replay
-
-### 💾 Intelligent Caching
-- Lectures cached for instant access
-- Audio cached to save processing time
-- Resume teaching from where you left off
-
-### 🌐 Modern Web Interface
-- Clean, intuitive design
-- Real-time progress tracking
-- Responsive on all devices
+Open your browser at: **http://localhost:5000**
 
 ---
 
-## 🛠️ Technology Stack
+## How to Use
 
-- **Backend:** Python, Flask
-- **AI/ML:** Google Gemini, ChromaDB, Sentence Transformers
-- **TTS:** Inworld AI (with offline fallback)
-- **Frontend:** Vanilla JavaScript, HTML5, CSS3
-- **Storage:** Local file system, SQLite
+1. **Upload your PDF** in the web UI — first-time processing takes ~1–2 minutes
+2. **Click "Start Teaching"** — the AI starts speaking chapter by chapter
+3. **Say "computer"** out loud — the teacher pauses and listens for your question
+4. **Ask your question** — Whisper transcribes it, Ollama answers it
+5. Teaching automatically resumes after the answer
 
----
-
-## 📝 Configuration
-
-Edit `config.py` to customize:
-- API endpoints and ports
-- Model selection (Gemini, OpenAI, etc.)
-- TTS settings
-- Cache behavior
-- Teaching parameters
+> 🎤 The wake word is **"computer"** (not "hey teacher")
 
 ---
 
-## 🤝 Contributing
+## Troubleshooting
 
-This is a team project. To contribute:
-
-1. Create a feature branch
-   ```bash
-   git checkout -b feature/your-feature-name
-   ```
-
-2. Make your changes and commit
-   ```bash
-   git add .
-   git commit -m "Description of changes"
-   ```
-
-3. Push to the repository
-   ```bash
-   git push origin feature/your-feature-name
-   ```
-
-4. Create a pull request for review
-
----
-
-## 🐛 Troubleshooting
-
-### API Server won't start
-- Check if port 5000 is already in use
-- Verify all dependencies are installed: `pip install -r requirements.txt`
-
-### No audio playback
-- Ensure pygame is installed
-- Check system audio settings
-- Verify TTS API keys in `.env` file
-
-### PDF processing fails
-- Ensure the PDF is not password-protected
-- Check available disk space for vector database
-- Try with a smaller PDF first
-
-### Curriculum extraction issues
-- Verify Gemini API key is valid
-- Check internet connection
-- Ensure the PDF has clear chapter/section structure
-
----
-
-## 📄 License
-
-[Add your license here]
-
----
-
-## 👥 Team
-
-[Add team member names and roles]
-
----
-
-## 🙏 Acknowledgments
-
-Built with passion for transforming education through AI.
-
-**Remember:** Senku doesn't just answer questions—it teaches. That's the difference between a tool and a teacher.
+| Problem | Fix |
+|---------|-----|
+| `Ollama is not running` | Run `ollama serve` in a separate terminal |
+| `GEMINI_API_KEY not found` | Check your `.env` file has the correct key |
+| `Piper executable not found` | Make sure `D:\piper\piper.exe` exists |
+| `Piper model not found` | Make sure `D:\piper\voices\en_US-kusal-medium.onnx` exists |
+| Wake word not detected | Check mic is set as default device, run `python list_mics.py` |
+| `PyAudio` install fails | Run `pip install pipwin` then `pipwin install pyaudio` |
+| `(venv)` not showing | Run PowerShell as Administrator |

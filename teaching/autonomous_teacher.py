@@ -20,7 +20,14 @@ from pathlib import Path
 from typing import List, Dict, Optional, Generator
 from enum import Enum
 
-from teaching.rag_engine import generate_with_ollama
+from teaching.rag_engine import generate_with_ollama, generate_with_ollama_streaming
+from teaching.voice_state_manager import (
+    VoiceInteractionStateManager,
+    InteractionState,
+    get_voice_state_manager,
+    check_ram_available,
+    attempt_free_memory,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -28,6 +35,33 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Q&A MODE — STREAMING SYSTEM PROMPT
+# ---------------------------------------------------------------------------
+# This prompt is injected ONLY into _answer_question() and is never used by
+# any lecture-generation path.  Keep it here so it is easy to tune without
+# touching lecture logic.
+#
+# Design goals:
+#   1. Short, sentence-bounded answers  →  TTS can start speaking after the
+#      very first sentence without waiting for the full response.
+#   2. Plain spoken English             →  No markdown, no bullet points,
+#      no LaTeX — everything must be readable aloud naturally.
+#   3. One idea per sentence            →  Allows fine-grained interruption
+#      between sentences if the student has a follow-up.
+# ---------------------------------------------------------------------------
+STREAMING_QA_SYSTEM_PROMPT = (
+    "You are a friendly, concise classroom teacher answering a student's spoken question. "
+    "Rules you MUST follow:\n"
+    "1. Answer in plain spoken English only — no markdown, no bullet points, no LaTeX.\n"
+    "2. Limit your answer to a maximum of 3 short sentences.\n"
+    "3. Every sentence must be self-contained and end with a full-stop, "
+    "question mark, or exclamation mark.\n"
+    "4. Do NOT start a new sentence if the answer is already complete.\n"
+    "5. Be encouraging and factual. If you are unsure, say so in one sentence."
+)
 
 
 class TeachingState(Enum):
@@ -207,9 +241,15 @@ class AutonomousTeacher:
         self.tts_engine = None
         self.voice_enabled = False
         
-        # Wake-word listener (Phase 2)
-        self.wake_word_listener = None
-        self.wake_word_enabled = False
+        # Wake-word detector (Phase 1 - Porcupine)
+        self.wake_word_detector = None
+        self.wake_word_detection_enabled = False
+        
+        # Question capturer (Phase 2 - Whisper)
+        self.question_capturer = None
+        
+        # Voice interaction state manager (LISTENING / PROCESSING / SPEAKING)
+        self.voice_state = get_voice_state_manager()
         
         logger.info(
             f"AutonomousTeacher initialized: {len(curriculum)} units, "
@@ -219,6 +259,10 @@ class AutonomousTeacher:
     def enable_voice(self, rate: int = 150, volume: float = 0.9, voice_gender: str = "female"):
         """
         Enable text-to-speech voice output.
+        
+        Models are already loaded by ModelBootManager at app boot.
+        This method only creates the TTS engine and grabs the
+        pre-loaded QuestionCapturer singleton.
         
         Args:
             rate: Speech rate in words per minute (default: 150 for clarity)
@@ -239,6 +283,22 @@ class AutonomousTeacher:
             
             logger.info("🔊 Voice output enabled")
             
+            # Grab the pre-loaded QuestionCapturer singleton.
+            # Whisper + VAD are already loaded by ModelBootManager at boot.
+            # No lazy loading needed — just pick up the reference.
+            try:
+                from teaching.question_capturer import get_question_capturer
+                self.question_capturer = get_question_capturer()
+                
+                if self.question_capturer.whisper_model is not None:
+                    logger.info("✓ Whisper model ready (pre-loaded at boot)")
+                else:
+                    logger.warning("⚠️ Whisper not loaded — loading now...")
+                    self.question_capturer.load_model()
+                    logger.info("✓ Whisper model loaded (fallback)")
+            except Exception as e:
+                logger.warning(f"Failed to get QuestionCapturer: {e}")
+            
         except Exception as e:
             logger.error(f"Failed to enable voice: {e}")
             logger.warning("Teaching will continue without voice output")
@@ -253,92 +313,257 @@ class AutonomousTeacher:
         self.voice_enabled = False
         logger.info("🔇 Voice output disabled")
     
-    def enable_wake_word(self, wake_phrase: str = "hey teacher"):
+    def enable_wake_word_detection(self):
         """
         Enable wake-word detection for student interruptions.
         
-        Args:
-            wake_phrase: The phrase to detect (default: "hey teacher")
+        Uses Porcupine to detect ONLY the wake phrase "hey teacher".
+        When wake word is detected, teacher pauses immediately.
         """
         try:
-            from teaching.wake_word_listener import WakeWordListener
+            from teaching.wake_word_detector import WakeWordDetector
             
-            # Create wake-word listener with callback
-            self.wake_word_listener = WakeWordListener(
-                wake_phrase=wake_phrase,
-                on_wake_word=self._on_wake_word_detected
+            # Create wake-word detector with callback
+            self.wake_word_detector = WakeWordDetector(
+                on_wake_word_detected=self._on_wake_word_detected
             )
             
-            # Start listening
-            self.wake_word_listener.start_listening()
-            self.wake_word_enabled = True
+            # Register wake-word detector with state manager
+            self.voice_state.wake_word_detector = self.wake_word_detector
+            self.voice_state.question_capturer = self.question_capturer
             
-            logger.info(f"🎤 Wake-word detection enabled: '{wake_phrase}'")
+            # Start listening
+            self.wake_word_detector.start_listening()
+            self.wake_word_detection_enabled = True
+            
+            logger.info("🎤 Wake-word detection enabled (Porcupine CPU - 'hey teacher')")
             
         except Exception as e:
             logger.error(f"Failed to enable wake-word detection: {e}")
             logger.warning("Teaching will continue without wake-word detection")
-            self.wake_word_enabled = False
+            self.wake_word_detection_enabled = False
     
-    def disable_wake_word(self):
+    def disable_wake_word_detection(self):
         """Disable wake-word detection."""
-        if self.wake_word_listener:
-            self.wake_word_listener.stop_listening()
-            self.wake_word_listener = None
+        if self.wake_word_detector:
+            self.wake_word_detector.stop_listening()
+            self.wake_word_detector = None
         
-        self.wake_word_enabled = False
+        self.wake_word_detection_enabled = False
         logger.info("🎤 Wake-word detection disabled")
     
     def _on_wake_word_detected(self):
         """
         Callback triggered when wake word is detected.
         
-        This method:
-        1. Triggers soft pause (calls interrupt())
-        2. Speaks acknowledgment: "Yes, please."
-        3. Enters listening state (placeholder for next phase)
-        """
-        logger.info("🎤 Wake word detected - triggering soft pause")
+        INTERACTION STATE MACHINE FLOW:
+        1. LISTENING → interrupt teacher, mute audio, capture question
+        2. LISTENING → PROCESSING: pause audio subsystems, run Ollama
+        3. PROCESSING → SPEAKING: speak the answer via TTS
+        4. SPEAKING → LISTENING: resume teaching, re-enable mic/VAD
         
-        # Trigger the existing soft pause logic
+        Whisper stays loaded at all times. Memory pressure is managed by:
+        - Pausing audio subsystems during inference
+        - Constraining Ollama's num_ctx and num_predict
+        - RAM guard before inference
+        """
+        logger.info("🎤 WAKE WORD DETECTED: hey teacher")
+        
+        # Step 1: Pause teacher immediately (still in LISTENING state)
         self.interrupt()
         
-        # Speak acknowledgment (non-interruptible, not part of lecture)
-        if self.voice_enabled and self.tts_engine:
-            try:
-                logger.info("  Speaking acknowledgment: 'Yes, please.'")
-                
-                # Generate and play acknowledgment
-                # This is a simple, fixed response - not part of the lecture
-                acknowledgment = "Yes, please."
-                audio_file = self.tts_engine._generate_audio_no_cache(acknowledgment)
-                
-                if audio_file:
-                    import pygame
-                    import os
-                    
-                    # Play acknowledgment
-                    pygame.mixer.music.load(str(audio_file))
-                    pygame.mixer.music.play()
-                    
-                    # Wait for it to finish (non-interruptible)
-                    while pygame.mixer.music.get_busy():
-                        pygame.time.Clock().tick(10)
-                    
-                    # Cleanup
-                    try:
-                        os.unlink(audio_file)
-                    except:
-                        pass
-                    
-                    logger.info("  ✓ Acknowledgment spoken")
-                
-            except Exception as e:
-                logger.error(f"  Failed to speak acknowledgment: {e}")
+        # Step 2: Mute audio output to prevent echo capture
+        from teaching.audio_control import mute_output
+        mute_output()
         
-        # Enter listening state (placeholder for next phase)
-        logger.info("  Entering LISTENING state (Q&A not implemented yet)")
-        # TODO Phase 3: Implement question answering here
+        # Step 3: Wait for echo drain (400ms)
+        logger.info("  🔇 Audio muted - waiting for echo drain (400ms)...")
+        time.sleep(0.4)
+        
+        # Step 4: Capture question (mic is still active for this)
+        try:
+            # QuestionCapturer singleton — already loaded at boot
+            if not self.question_capturer:
+                from teaching.question_capturer import get_question_capturer
+                self.question_capturer = get_question_capturer()
+            
+            question = self.question_capturer.capture_question(timeout=10)
+            
+            if not question:
+                logger.warning("  ⚠️  No question captured")
+                if self.voice_enabled and self.tts_engine:
+                    self.tts_engine.speak_text("I didn't catch that. Let me continue.", sentence_by_sentence=False)
+                self.voice_state.transition_to_listening()
+                self.resume()
+                return
+            
+            logger.info(f"  📝 Question: '{question}'")
+            
+            # Step 5: LISTENING → PROCESSING
+            # Pauses mic, VAD, wake-word to free resources for Ollama
+            self.voice_state.transition_to_processing()
+            
+            # Step 6: Answer question with Ollama (RAM guard inside)
+            answer = self._answer_question(question)
+            
+            # Step 7: PROCESSING → SPEAKING
+            self.voice_state.transition_to_speaking()
+            
+            if answer and self.voice_enabled and self.tts_engine:
+                logger.info(f"  💬 Answer: '{answer}'")
+                self.tts_engine.speak_text(answer, sentence_by_sentence=False)
+                time.sleep(0.5)
+            
+            # Step 8: Resume teaching
+            logger.info("  ▶️  Resuming teaching...")
+            if self.voice_enabled and self.tts_engine:
+                self.tts_engine.speak_text("Let me continue where I left off.", sentence_by_sentence=False)
+                time.sleep(0.3)
+            
+            # Step 9: SPEAKING → LISTENING (re-enables mic, VAD, wake-word)
+            self.voice_state.transition_to_listening()
+            self.resume()
+            
+        except Exception as e:
+            logger.error(f"  ✗ Q&A failed: {e}")
+            import traceback
+            logger.debug(traceback.format_exc())
+            if self.voice_enabled and self.tts_engine:
+                self.tts_engine.speak_text("Sorry, I had trouble with that. Let me continue teaching.", sentence_by_sentence=False)
+            # Error recovery: force back to LISTENING
+            self.voice_state.transition_to_listening()
+            self.resume()
+    
+    def _answer_question(self, question: str) -> str:
+        """
+        Answer a student question using STREAMING Ollama generation.
+
+        This method is the ONLY place where ``generate_with_ollama_streaming``
+        and ``STREAMING_QA_SYSTEM_PROMPT`` are used.  Lecture generation is
+        completely unaffected — it continues to call ``generate_with_ollama``
+        (non-streaming) via ``_teach_unit`` as before.
+
+        STREAMING PIPELINE:
+        ┌─────────────────────────────────────────────────────────────────┐
+        │  Ollama (stream=True)                                           │
+        │    → yields raw tokens  (e.g. "Photo", "syn", "thesis", " is") │
+        │    → buffered into ``sentence_buf``                             │
+        │    → sentence boundary detected  (.  ?  !)                     │
+        │    → complete sentence spoken via TTS immediately               │
+        │    → loop continues until done=true                             │
+        └─────────────────────────────────────────────────────────────────┘
+        This gives sentence-level TTS latency: the first sentence begins
+        playing while the LLM is still generating the second one.
+
+        GENERATION SETTINGS (Q&A only):
+            num_predict = 128   ← caps output at ~1-2 short sentences
+            temperature = 0.4   ← low randomness for factual answers
+            top_p       = 0.9   ← nucleus sampling for natural phrasing
+            stream      = True  ← enables token-by-token delivery
+
+        MEMORY MANAGEMENT:
+        - Audio subsystems are already paused (PROCESSING state).
+        - RAM guard checks available memory before inference.
+        - num_ctx=2048 halves Ollama's default KV cache (~saves 400-800 MB).
+        - Whisper stays loaded on GPU at all times.
+
+        Args:
+            question: Student's spoken question (transcribed by Whisper).
+
+        Returns:
+            Complete answer string (all sentences joined).  The return value
+            is used for logging and as a fallback if TTS is disabled.
+        """
+        import re as _re
+
+        # ------------------------------------------------------------------ #
+        #  RAM GUARD — identical to previous implementation                  #
+        # ------------------------------------------------------------------ #
+        logger.info(f"  🤖 [QA-STREAM] Generating answer ({self.ollama_model}) for: '{question}'")
+
+        if not check_ram_available(min_gb=1.0):
+            logger.warning("  ⚠️  Low RAM — running garbage collection...")
+            attempt_free_memory()
+            if not check_ram_available(min_gb=0.5):
+                logger.error("  ✗ Insufficient RAM — skipping inference")
+                fallback = "I'm having trouble processing right now. Let me continue with the lesson."
+                if self.voice_enabled and self.tts_engine:
+                    self.tts_engine.speak_text(fallback, sentence_by_sentence=False)
+                return fallback
+
+        # ------------------------------------------------------------------ #
+        #  BUILD PROMPT                                                       #
+        #  System prompt is injected separately via the ``system`` field so  #
+        #  the model receives it as a first-class instruction, not buried     #
+        #  inside the user turn.                                              #
+        # ------------------------------------------------------------------ #
+        qa_prompt = f"Student question: {question.strip()}"
+
+        # ------------------------------------------------------------------ #
+        #  STREAMING GENERATION + SENTENCE-LEVEL TTS                         #
+        # ------------------------------------------------------------------ #
+        sentence_buf: str = ""
+        spoken_sentences: list = []
+        SENTENCE_END = _re.compile(r'(?<=[.?!])\s')
+
+        try:
+            token_stream = generate_with_ollama_streaming(
+                prompt=qa_prompt,
+                model=self.ollama_model,
+                system=STREAMING_QA_SYSTEM_PROMPT,
+                num_ctx=2048,
+                num_predict=128,
+                temperature=0.4,
+                top_p=0.9,
+            )
+
+            for token in token_stream:
+                sentence_buf += token
+
+                # Check if the buffer now contains a complete sentence.
+                # We look for a sentence-ending punctuation followed by
+                # whitespace (or end-of-buffer with trailing punctuation).
+                parts = SENTENCE_END.split(sentence_buf, maxsplit=1)
+
+                if len(parts) == 2:
+                    # ``parts[0]`` is a complete sentence, ``parts[1]`` is
+                    # the beginning of the next sentence.
+                    complete_sentence = parts[0].strip()
+                    sentence_buf = parts[1]  # carry remainder forward
+
+                    if complete_sentence:
+                        logger.info(f"  💬 [QA-STREAM] Speaking: '{complete_sentence}'")
+                        spoken_sentences.append(complete_sentence)
+
+                        # Speak this sentence immediately — TTS runs while
+                        # LLM is still streaming the next sentence.
+                        if self.voice_enabled and self.tts_engine:
+                            self.tts_engine.speak_text(
+                                complete_sentence,
+                                sentence_by_sentence=False,
+                            )
+
+            # Flush any remaining text in the buffer that did not have
+            # trailing whitespace (e.g., last sentence ending the response).
+            leftover = sentence_buf.strip()
+            if leftover:
+                logger.info(f"  💬 [QA-STREAM] Speaking (flush): '{leftover}'")
+                spoken_sentences.append(leftover)
+                if self.voice_enabled and self.tts_engine:
+                    self.tts_engine.speak_text(leftover, sentence_by_sentence=False)
+
+            full_answer = " ".join(spoken_sentences)
+            logger.info(
+                f"  ✓ [QA-STREAM] Answer complete — "
+                f"{len(spoken_sentences)} sentence(s), {len(full_answer)} chars"
+            )
+            return full_answer
+
+        except Exception as e:
+            logger.error(f"[QA-STREAM] Streaming generation failed: {e}")
+            import traceback
+            logger.error(traceback.format_exc())
+            return "I'm not sure about that. Let me continue with the lesson."
     
     def teach_entire_curriculum(self) -> Generator[Dict[str, str], None, None]:
         """
@@ -542,12 +767,12 @@ class AutonomousTeacher:
                 logger.warning(f"Failed to start persistent Piper: {e}")
                 logger.info("Will fall back to one-shot mode per chunk")
         
-        # PHASE 2: Start wake-word listener for student interruptions
+        # PHASE 1: Start wake-word detector for student interruptions
         if self.voice_enabled:
             try:
-                self.enable_wake_word(wake_phrase="hey teacher")
+                self.enable_wake_word_detection()
             except Exception as e:
-                logger.warning(f"Failed to start wake-word listener: {e}")
+                logger.warning(f"Failed to start wake-word detector: {e}")
                 logger.info("Teaching will continue without wake-word detection")
         
         total_units = len(self.curriculum)
@@ -875,12 +1100,12 @@ class AutonomousTeacher:
                 # Interrupted/paused - keep Piper alive
                 logger.info("  ✓ Piper preserved (teaching interrupted/paused)")
         
-        # PHASE 2: Stop wake-word listener
-        if self.wake_word_enabled:
+        # PHASE 1: Stop wake-word detector
+        if self.wake_word_detection_enabled:
             try:
-                self.disable_wake_word()
+                self.disable_wake_word_detection()
             except Exception as e:
-                logger.warning(f"Error stopping wake-word listener: {e}")
+                logger.warning(f"Error stopping wake-word detector: {e}")
         
         logger.info("\n" + "=" * 60)
         logger.info("✅ AUTONOMOUS TEACHING SESSION COMPLETE")
@@ -1292,6 +1517,11 @@ Let's move on to the next lesson."""
         # Update state
         self.teaching_state = TeachingState.TEACHING
         logger.info("  ✓ State: TEACHING")
+        
+        # Reset wake-word detector debounce to allow next detection
+        if self.wake_word_detection_enabled and self.wake_word_detector:
+            self.wake_word_detector.reset_debounce()
+            logger.debug("  ✓ Wake-word detector ready for next detection")
     
     def get_teaching_progress(self) -> Dict[str, any]:
         """

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 import tempfile
 import json
+import logging
 from werkzeug.utils import secure_filename
 
 # Add parent directory to path
@@ -39,6 +40,9 @@ from teaching.autonomous_teacher import AutonomousTeacher
 # Initialize Flask app
 app = Flask(__name__, static_folder='web', static_url_path='')
 CORS(app)
+
+# Configure logging
+logger = logging.getLogger(__name__)
 
 # Configuration
 UPLOAD_FOLDER = './data/uploads'
@@ -360,49 +364,89 @@ def start_teaching():
 
 @app.route('/api/teach/stop', methods=['POST'])
 def stop_teaching():
-    """Stop the current teaching session.
+    """Stop the current teaching session completely.
     
-    PHASE 1 INTERRUPTION:
-    - Sets teaching_stopped flag (for API server loop).
-    - Sets teacher's teaching_state to INTERRUPTED (for chunk-based playback).
-    - Teacher will stop after current chunk finishes.
-    - Frontend receives audio_stopped event when audio actually stops.
+    HARD STOP for explicit "Stop Teaching" action:
+    - Sets teaching_stopped flag (for API server loop)
+    - Calls teacher.stop_teaching() (terminates Piper process)
+    - Frontend receives stopped event when teaching ends
+    
+    CRITICAL DIFFERENCE from interrupt():
+    - This is a HARD STOP that terminates Piper process
+    - Use this for explicit "Stop Teaching" button
+    - NOT for student interruptions (those should use soft pause)
     """
     try:
         app_state['teaching_stopped'] = True
         app_state['teaching_paused'] = False
         
-        # CRITICAL: Set teacher's interruption state
-        # This allows chunk-based playback to detect and stop gracefully
+        # CRITICAL: Call stop_teaching() for HARD STOP
+        # This terminates Piper process and cleans up resources
         if app_state.get('current_teacher'):
-            from teaching.autonomous_teacher import TeachingState
-            app_state['current_teacher'].teaching_state = TeachingState.INTERRUPTED
-            print("🛑 Interruption signal sent to teacher (chunk-based stop)")
+            app_state['current_teacher'].stop_teaching()
+            print("⏹️  Teaching session stopped (Piper process terminated)")
         
-        return jsonify({'status': 'stopping'})  # Changed from 'stopped' to 'stopping'
+        return jsonify({'status': 'stopped'})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
 
+
 @app.route('/api/teach/pause', methods=['POST'])
 def pause_teaching():
-    """Pause or resume the current teaching session."""
+    """Pause or resume the current teaching session.
+    
+    SOFT PAUSE implementation:
+    - When pausing: Calls teacher.interrupt() to stop audio and set INTERRUPTED state
+    - When resuming: Resets state to TEACHING to continue
+    - Piper process stays alive throughout (no restart needed)
+    """
     try:
         current_state = app_state.get('teaching_paused', False)
-        app_state['teaching_paused'] = not current_state
-        status = 'paused' if app_state['teaching_paused'] else 'resumed'
+        new_state = not current_state
+        
+        # Get the teacher instance
+        teacher = app_state.get('current_teacher')
+        
+        if new_state:  # Pausing
+            app_state['teaching_paused'] = True
+            if teacher:
+                # Call interrupt() for soft pause (keeps Piper alive)
+                teacher.interrupt()
+                logger.info("🛑 Soft pause triggered via API")
+            status = 'paused'
+        else:  # Resuming
+            app_state['teaching_paused'] = False
+            if teacher:
+                # Reset teaching state to continue
+                from teaching.autonomous_teacher import TeachingState
+                teacher.teaching_state = TeachingState.TEACHING
+                
+                # Reset wake-word debounce to allow next detection
+                if teacher.wake_word_listener:
+                    teacher.wake_word_listener.reset_debounce()
+                
+                logger.info("▶️  Resume triggered via API")
+            status = 'resumed'
+        
         return jsonify({'status': status, 'paused': app_state['teaching_paused']})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
 if __name__ == '__main__':
     print("=" * 60)
-    print("🧠 Senku - Modern UI Backend")
+    print("Senku")
     print("=" * 60)
-    print("\n🚀 Starting Flask server...")
-    print("📍 Frontend: http://localhost:5000")
-    print("📍 API: http://localhost:5000/api")
-    print("\n💡 Press Ctrl+C to stop\n")
+    print("\nStarting Flask server...")
+    print("Frontend: http://localhost:5000")
+    print("API: http://localhost:5000/api")
+    print("\nPress Ctrl+C to stop\n")
+    
+    # BOOT ALL MODELS at app startup (before accepting requests)
+    # This eliminates startup lag when a teaching session begins.
+    # Loads: Whisper (CUDA), Silero VAD, Ollama warmup, Piper verification
+    from core.model_boot_manager import boot_all_models
+    boot_all_models()
     
     # Disable auto-reloader to prevent interruptions during teaching
     # use_reloader=False prevents Flask from restarting when files change
