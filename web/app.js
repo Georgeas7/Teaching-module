@@ -10,7 +10,8 @@ const state = {
     teachingActive: false,
     voiceEnabled: true,
     currentFile: null,
-    teachingReader: null
+    teachingReader: null,
+    audioController: null
 };
 
 // === API CONFIGURATION ===
@@ -358,8 +359,8 @@ function displayCurriculum(curriculum) {
 
     // Enable teaching button
     document.getElementById('startTeachingBtn').disabled = false;
-    document.getElementById('teachingEmpty').querySelector('.empty-subtitle').textContent =
-        `Ready to teach ${curriculum.length} units automatically`;
+    const hintEl = document.getElementById('teachingEmptyHint');
+    if (hintEl) hintEl.textContent = `Ready to teach ${curriculum.length} units automatically`;
 }
 
 // === VOICE SETTINGS ===
@@ -382,8 +383,23 @@ async function startTeaching() {
         return;
     }
 
+    // Un-suspend AudioContext during the user's click event
+    if (window.SenkuAvatar && window.SenkuAvatar.unlockAudio) {
+        window.SenkuAvatar.unlockAudio();
+    }
+
     // Navigate to teaching section
     navigateToSection('teach');
+
+    // Enter projector mode — lock page scroll
+    document.documentElement.classList.add('projector-active');
+
+    // Move the avatar container into the split-screen left panel
+    const avatarEl = document.getElementById('avatarContainer');
+    const projectorHome = document.getElementById('avatarProjectorHome');
+    if (avatarEl && projectorHome) {
+        projectorHome.appendChild(avatarEl);
+    }
 
     // Show teaching UI
     document.getElementById('teachingEmpty').style.display = 'none';
@@ -493,7 +509,7 @@ function handleTeachingUpdate(data) {
         return;
     }
 
-    const { type, unit_number, unit_title, lecture_display, lecture, sentence_index, sentences, progress } = data;
+    const { type, unit_number, unit_title, lecture_display, lecture, sentence_index, sentence_text, audio_url, audio_duration, sentences, progress } = data;
 
     // Validate required fields
     if (!type || unit_number === undefined) {
@@ -535,30 +551,174 @@ function handleTeachingUpdate(data) {
         } else {
             console.warn('No lecture content available');
         }
+    } else if (type === 'qa_audio') {
+        const textToSpeak = data.text || '';
+        const qa_audio_url = data.audio_url;
+
+        // Show toast with Q&A text briefly
+        if (textToSpeak) {
+            showToast('info', 'Teacher', textToSpeak);
+        }
+
+        if (window.SenkuAvatar && window.SenkuAvatar.isReady()) {
+            if (qa_audio_url) {
+                const fullAudioUrl = qa_audio_url.startsWith('http') ? qa_audio_url : (API_BASE.replace('/api', '') + qa_audio_url);
+
+                // Ensure we have a controller
+                if (!state.audioController) {
+                    state.audioController = new AbortController();
+                }
+                const signal = state.audioController.signal;
+
+                fetch(fullAudioUrl, { signal })
+                    .then(res => {
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                        return res.arrayBuffer();
+                    })
+                    .then(arrayBuffer => {
+                        console.log(`[app] 🔊 QA Audio fetched: ${qa_audio_url} (${arrayBuffer.byteLength} bytes)`);
+                        window.SenkuAvatar.speakAudioBuffer(arrayBuffer, textToSpeak);
+                    })
+                    .catch(err => {
+                        if (err.name === 'AbortError') {
+                            console.log('[app] QA Audio fetch aborted (interruption/new audio)');
+                            return;
+                        }
+                        console.warn('[app] QA Audio fetch failed:', err);
+                        if (textToSpeak) window.SenkuAvatar.speakSentence(textToSpeak);
+                    });
+            } else if (textToSpeak) {
+                window.SenkuAvatar.speakSentence(textToSpeak);
+            }
+        }
     } else if (type === 'sentence_start') {
-        // Highlight current sentence
+        // Highlight current sentence & mark previous ones as spoken
         if (sentence_index !== undefined) {
             lectureContent.querySelectorAll('.sentence').forEach((el, idx) => {
-                el.classList.toggle('active', idx === sentence_index);
+                if (idx < sentence_index) {
+                    el.classList.remove('active');
+                    el.classList.add('spoken');
+                } else if (idx === sentence_index) {
+                    el.classList.add('active');
+                    el.classList.remove('spoken');
+                } else {
+                    el.classList.remove('active');
+                    el.classList.remove('spoken');
+                }
             });
+
+            // Auto-scroll the active sentence into the center of the text panel
+            const activeSentence = lectureContent.querySelector('.sentence.active');
+            if (activeSentence) {
+                activeSentence.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+
+            // ── Avatar lip-sync: fetch audio + amplitude-based lip sync ──
+            if (window.SenkuAvatar && window.SenkuAvatar.isReady()) {
+                const textToSpeak = sentence_text || (sentences && sentences[sentence_index]) || '';
+
+                if (audio_url) {
+                    // Prepend the host to the relative audio_url if needed
+                    const fullAudioUrl = audio_url.startsWith('http') ? audio_url : (API_BASE.replace('/api', '') + audio_url);
+
+                    // Ensure we have a controller
+                    if (!state.audioController) {
+                        state.audioController = new AbortController();
+                    }
+                    const signal = state.audioController.signal;
+
+                    // PRIMARY PATH: Real audio → amplitude lip sync
+                    fetch(fullAudioUrl, { signal })
+                        .then(res => {
+                            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                            return res.arrayBuffer();
+                        })
+                        .then(arrayBuffer => {
+                            console.log(`[app] 🔊 Audio fetched: ${audio_url} (${arrayBuffer.byteLength} bytes)`);
+                            window.SenkuAvatar.speakAudioBuffer(arrayBuffer, textToSpeak);
+                        })
+                        .catch(err => {
+                            if (err.name === 'AbortError') {
+                                console.log('[app] Audio fetch aborted (interruption/new audio)');
+                                return;
+                            }
+                            console.warn('[app] Audio fetch failed, falling back to text lip-sync:', err);
+                            if (textToSpeak) {
+                                window.SenkuAvatar.speakSentence(textToSpeak);
+                            }
+                        });
+                } else if (textToSpeak) {
+                    // FALLBACK: Text-only lip sync (no audio generated)
+                    window.SenkuAvatar.speakSentence(textToSpeak);
+                }
+            }
         }
     } else if (type === 'sentence_end') {
-        // Remove highlight
-        lectureContent.querySelectorAll('.sentence').forEach(el => {
-            el.classList.remove('active');
-        });
+        // Mark as spoken, remove active glow
+        if (sentence_index !== undefined) {
+            const el = lectureContent.querySelector(`.sentence[data-index="${sentence_index}"]`);
+            if (el) {
+                el.classList.remove('active');
+                el.classList.add('spoken');
+            }
+
+            // ── Avatar lip-sync: stop mouth animation when sentence ends ──
+            if (window.SenkuAvatar && window.SenkuAvatar.isReady()) {
+                window.SenkuAvatar.stopSpeaking();
+            }
+        }
+    } else if (type === 'paused') {
+        const message = data.message || 'Interrupted';
+        showToast('info', 'Paused', message);
+
+        // Abort any pending audio fetches immediately
+        if (state.audioController) {
+            state.audioController.abort();
+            state.audioController = null;
+        }
+
+        // ── IMMEDIATELY STOP AVATAR SPEECH TO PREVENT OVERLAP ──
+        if (window.SenkuAvatar && window.SenkuAvatar.isReady()) {
+            window.SenkuAvatar.stopSpeaking();
+        }
     } else if (type === 'lesson_end') {
         console.log('Unit ended:', unit_number);
-        // Remove all highlights
+        // Mark all as spoken
         lectureContent.querySelectorAll('.sentence').forEach(el => {
             el.classList.remove('active');
+            el.classList.add('spoken');
         });
+        // Stop avatar lip-sync
+        if (window.SenkuAvatar && window.SenkuAvatar.isReady()) {
+            window.SenkuAvatar.stopSpeaking();
+        }
     }
 }
 
 function stopTeaching() {
     state.teachingActive = false;
     state.teachingPaused = false;
+
+    // Abort any pending audio fetches immediately
+    if (state.audioController) {
+        state.audioController.abort();
+        state.audioController = null;
+    }
+
+    // Exit projector mode — unlock page scroll
+    document.documentElement.classList.remove('projector-active');
+
+    // Stop avatar lip-sync
+    if (window.SenkuAvatar && window.SenkuAvatar.isReady()) {
+        window.SenkuAvatar.stopSpeaking();
+    }
+
+    // Move the avatar container back to its idle home
+    const avatarEl = document.getElementById('avatarContainer');
+    const idleHome = document.getElementById('avatarIdleHome');
+    if (avatarEl && idleHome) {
+        idleHome.appendChild(avatarEl);
+    }
 
     // Cancel the reader if it exists
     if (state.teachingReader) {

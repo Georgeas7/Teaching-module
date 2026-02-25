@@ -16,6 +16,7 @@ This is NOT a chatbot. This is an autonomous AI teacher.
 
 import logging
 import time
+import queue
 from pathlib import Path
 from typing import List, Dict, Optional, Generator
 from enum import Enum
@@ -248,6 +249,14 @@ class AutonomousTeacher:
         # Question capturer (Phase 2 - Whisper)
         self.question_capturer = None
         
+        # Async event queue to emit events (like Q&A responses) to frontend 
+        # while the main generator loop is paused
+        self.event_queue = queue.Queue()
+        
+        # State machine synchronization flags
+        self.qa_active = False
+        self.qa_is_playing_audio = False
+        
         # Voice interaction state manager (LISTENING / PROCESSING / SPEAKING)
         self.voice_state = get_voice_state_manager()
         
@@ -352,86 +361,148 @@ class AutonomousTeacher:
         self.wake_word_detection_enabled = False
         logger.info("🎤 Wake-word detection disabled")
     
+    def _emit_qa_audio(self, text: str):
+        """
+        Replaces synchronous server-side Pygame playback with queueing an event
+        for the frontend to play. Also blocks the backend thread for the duration
+        of the audio so streaming doesn't blast past the current sentence.
+        """
+        if not self.voice_enabled or not self.tts_engine:
+            return
+            
+        audio_url = None
+        estimated_duration = 2.0
+        
+        if hasattr(self.tts_engine, 'generate_sentence_wav'):
+            import uuid
+            wav_filename = f"qa_{uuid.uuid4().hex[:10]}.wav"
+            wav_dir = Path(__file__).parent.parent / "web" / "audio"
+            wav_dir.mkdir(parents=True, exist_ok=True)
+            wav_path = wav_dir / wav_filename
+            
+            success = self.tts_engine.generate_sentence_wav(text, wav_path)
+            if success:
+                audio_url = f"/audio/{wav_filename}"
+                try:
+                    file_size = wav_path.stat().st_size - 44
+                    estimated_duration = max(0.5, file_size / 32000)
+                except Exception:
+                    estimated_duration = max(1.0, len(text.split()) * 0.4)
+                
+                logger.info(f"  🔊 QA WAV: {wav_filename} ({estimated_duration:.1f}s)")
+                
+                # Emit event to the frontend via queue
+                self.event_queue.put({
+                    'type': 'qa_audio',
+                    'action': 'qa',
+                    'text': text,
+                    'sentence_text': text,
+                    'audio_url': audio_url,
+                    'audio_duration': round(estimated_duration, 2),
+                    'unit_number': getattr(self, 'current_unit', getattr(self, 'current_unit_index', 0))
+                })
+
     def _on_wake_word_detected(self):
         """
         Callback triggered when wake word is detected.
         
-        INTERACTION STATE MACHINE FLOW:
-        1. LISTENING → interrupt teacher, mute audio, capture question
-        2. LISTENING → PROCESSING: pause audio subsystems, run Ollama
-        3. PROCESSING → SPEAKING: speak the answer via TTS
-        4. SPEAKING → LISTENING: resume teaching, re-enable mic/VAD
-        
-        Whisper stays loaded at all times. Memory pressure is managed by:
-        - Pausing audio subsystems during inference
-        - Constraining Ollama's num_ctx and num_predict
-        - RAM guard before inference
+        INTERACTION STATE MACHINE FLOW (MULTI-QUESTION MODE):
+        1. LISTENING → interrupt teacher, set qa_active = True
+        2. Wait for question (up to 15s). If silent/continue, break loop.
+        3. LISTENING → PROCESSING: pause audio subsystems, run Ollama
+        4. PROCESSING → SPEAKING: QA is streaming, event_queue yields audio
+        5. Wait until QA audio finishes playing in frontend
+        6. SPEAKING → LISTENING: repeat from step 2 for follow-up questions
+        7. On break: qa_active = False, resume teaching
         """
-        logger.info("🎤 WAKE WORD DETECTED: hey teacher")
+        if getattr(self, 'qa_active', False):
+            logger.info("  ⚠️  Wake word detected but QA session is already active - ignoring")
+            return
+            
+        self.qa_active = True
+        logger.info("🎤 WAKE WORD DETECTED: hey teacher. Entering QA Session.")
         
         # Step 1: Pause teacher immediately (still in LISTENING state)
         self.interrupt()
         
-        # Step 2: Mute audio output to prevent echo capture
-        from teaching.audio_control import mute_output
-        mute_output()
-        
-        # Step 3: Wait for echo drain (400ms)
-        logger.info("  🔇 Audio muted - waiting for echo drain (400ms)...")
-        time.sleep(0.4)
-        
-        # Step 4: Capture question (mic is still active for this)
         try:
-            # QuestionCapturer singleton — already loaded at boot
-            if not self.question_capturer:
-                from teaching.question_capturer import get_question_capturer
-                self.question_capturer = get_question_capturer()
-            
-            question = self.question_capturer.capture_question(timeout=10)
-            
-            if not question:
-                logger.warning("  ⚠️  No question captured")
-                if self.voice_enabled and self.tts_engine:
-                    self.tts_engine.speak_text("I didn't catch that. Let me continue.", sentence_by_sentence=False)
-                self.voice_state.transition_to_listening()
-                self.resume()
-                return
-            
-            logger.info(f"  📝 Question: '{question}'")
-            
-            # Step 5: LISTENING → PROCESSING
-            # Pauses mic, VAD, wake-word to free resources for Ollama
-            self.voice_state.transition_to_processing()
-            
-            # Step 6: Answer question with Ollama (RAM guard inside)
-            answer = self._answer_question(question)
-            
-            # Step 7: PROCESSING → SPEAKING
-            self.voice_state.transition_to_speaking()
-            
-            if answer and self.voice_enabled and self.tts_engine:
-                logger.info(f"  💬 Answer: '{answer}'")
-                self.tts_engine.speak_text(answer, sentence_by_sentence=False)
+            while self.qa_active:
+                # Step 2: Mute audio output to prevent echo capture
+                from teaching.audio_control import mute_output
+                mute_output()
+                
+                # Step 3: Wait for echo drain (400ms)
+                logger.info("  🔇 Audio muted - waiting for echo drain (400ms)...")
+                time.sleep(0.4)
+                
+                # Step 4: Capture question (mic is still active for this)
+                if not self.question_capturer:
+                    from teaching.question_capturer import get_question_capturer
+                    self.question_capturer = get_question_capturer()
+                
+                # We wait 15 seconds for a follow up question.
+                question = self.question_capturer.capture_question(timeout=15)
+                
+                if not question:
+                    logger.warning("  ⚠️  No question captured or 15s silence reached. Ending QA.")
+                    break
+                
+                logger.info(f"  📝 Question: '{question}'")
+                
+                # Multi-question logic end check
+                if question.lower().strip().strip('.!?') in ["continue", "go on", "resume", "that's all", "keep going", "thank you"]:
+                    logger.info("  ▶️  Student requested to continue lesson")
+                    break
+                
+                # Step 5: LISTENING → PROCESSING
+                # Pauses mic, VAD, wake-word to free resources for Ollama
+                self.voice_state.transition_to_processing()
+                
+                # Step 6: Answer question with Ollama (RAM guard inside)
+                answer = self._answer_question(question)
+                
+                # Step 7: PROCESSING → SPEAKING
+                self.voice_state.transition_to_speaking()
+                
                 time.sleep(0.5)
-            
-            # Step 8: Resume teaching
-            logger.info("  ▶️  Resuming teaching...")
-            if self.voice_enabled and self.tts_engine:
-                self.tts_engine.speak_text("Let me continue where I left off.", sentence_by_sentence=False)
-                time.sleep(0.3)
-            
-            # Step 9: SPEAKING → LISTENING (re-enables mic, VAD, wake-word)
-            self.voice_state.transition_to_listening()
-            self.resume()
-            
+                
+                # Wait for Q&A audio events to finish playing before listening for next question
+                # This ensures we don't start listening while the TTS is speaking
+                logger.info("  ⏳ Waiting for audio playback to finish...")
+                while not self.event_queue.empty() or getattr(self, 'qa_is_playing_audio', False):
+                    time.sleep(0.1)
+                
+                # Let audio completely echo-drain
+                time.sleep(0.5)
+                
+                # Transition back to listening for follow-up questions
+                self.voice_state.transition_to_listening()
+                logger.info("  👂 QA Session open: Listening for follow-up questions... (Say 'continue' to resume teaching)")
+                
         except Exception as e:
             logger.error(f"  ✗ Q&A failed: {e}")
             import traceback
             logger.debug(traceback.format_exc())
             if self.voice_enabled and self.tts_engine:
-                self.tts_engine.speak_text("Sorry, I had trouble with that. Let me continue teaching.", sentence_by_sentence=False)
-            # Error recovery: force back to LISTENING
+                self._emit_qa_audio("Sorry, I had trouble with that.")
             self.voice_state.transition_to_listening()
+
+        finally:
+            self.qa_active = False
+
+            # Wait for any final error fallback audio to finish playing
+            while not self.event_queue.empty() or getattr(self, 'qa_is_playing_audio', False):
+                time.sleep(0.1)
+
+            # Step 8: Resume teaching
+            logger.info("  ▶️  Ending QA Session. Resuming teaching...")
+            if not self.voice_state.is_listening:
+                self.voice_state.transition_to_listening()
+            
+            if self.voice_enabled and self.tts_engine:
+                self._emit_qa_audio("Let me continue where I left off.")
+                time.sleep(0.3)
+                
             self.resume()
     
     def _answer_question(self, question: str) -> str:
@@ -488,7 +559,7 @@ class AutonomousTeacher:
                 logger.error("  ✗ Insufficient RAM — skipping inference")
                 fallback = "I'm having trouble processing right now. Let me continue with the lesson."
                 if self.voice_enabled and self.tts_engine:
-                    self.tts_engine.speak_text(fallback, sentence_by_sentence=False)
+                    self._emit_qa_audio(fallback)
                 return fallback
 
         # ------------------------------------------------------------------ #
@@ -538,10 +609,7 @@ class AutonomousTeacher:
                         # Speak this sentence immediately — TTS runs while
                         # LLM is still streaming the next sentence.
                         if self.voice_enabled and self.tts_engine:
-                            self.tts_engine.speak_text(
-                                complete_sentence,
-                                sentence_by_sentence=False,
-                            )
+                            self._emit_qa_audio(complete_sentence)
 
             # Flush any remaining text in the buffer that did not have
             # trailing whitespace (e.g., last sentence ending the response).
@@ -550,7 +618,7 @@ class AutonomousTeacher:
                 logger.info(f"  💬 [QA-STREAM] Speaking (flush): '{leftover}'")
                 spoken_sentences.append(leftover)
                 if self.voice_enabled and self.tts_engine:
-                    self.tts_engine.speak_text(leftover, sentence_by_sentence=False)
+                    self._emit_qa_audio(leftover)
 
             full_answer = " ".join(spoken_sentences)
             logger.info(
@@ -913,7 +981,7 @@ class AutonomousTeacher:
                             
                             # Check if we're interrupted BEFORE starting sentence
                             # PHASE 1 RESUME: Wait during interruption, then restart this sentence
-                            if self.teaching_state == TeachingState.INTERRUPTED:
+                            if self.teaching_state == TeachingState.INTERRUPTED or getattr(self, 'qa_active', False):
                                 logger.info(f"  ⏸️  Paused at sentence {idx}")
                                 # Emit pause event
                                 yield {
@@ -924,8 +992,19 @@ class AutonomousTeacher:
                                 }
                                 
                                 # Wait until resumed (teaching_state changes back to TEACHING)
-                                while self.teaching_state == TeachingState.INTERRUPTED:
-                                    time.sleep(0.5)  # Check every 500ms
+                                while self.teaching_state == TeachingState.INTERRUPTED or getattr(self, 'qa_active', False):
+                                    try:
+                                        event = self.event_queue.get_nowait()
+                                        self.qa_is_playing_audio = True
+                                        yield event
+                                        if isinstance(event, dict) and event.get('audio_duration'):
+                                            wait_until = time.time() + event['audio_duration']
+                                            while time.time() < wait_until:
+                                                time.sleep(0.1)
+                                        self.qa_is_playing_audio = False
+                                    except queue.Empty:
+                                        pass
+                                    time.sleep(0.1)  # Check every 100ms
                                 
                                 # Resumed! Log and continue from this sentence
                                 logger.info(f"  ▶️  Resumed at sentence {idx}")
@@ -938,6 +1017,35 @@ class AutonomousTeacher:
                                 # Continue to speak this sentence from the beginning
                             
                             # Yield sentence start (for bold highlighting)
+                            # ── FRONTEND AUDIO PLAYBACK ──
+                            # Generate one WAV per sentence, save to web/audio/,
+                            # include audio_url so the browser fetches + plays it.
+                            audio_url = None
+                            estimated_duration = 2.0  # fallback seconds
+                            
+                            if self.tts_engine and hasattr(self.tts_engine, 'generate_sentence_wav'):
+                                import uuid
+                                wav_filename = f"sentence_{uuid.uuid4().hex[:10]}.wav"
+                                wav_dir = Path(__file__).parent.parent / "web" / "audio"
+                                wav_dir.mkdir(parents=True, exist_ok=True)
+                                wav_path = wav_dir / wav_filename
+                                
+                                success = self.tts_engine.generate_sentence_wav(sentence, wav_path)
+                                if success:
+                                    audio_url = f"/audio/{wav_filename}"
+                                    # Estimate duration from file size
+                                    # Piper 16kHz mono 16-bit = 32000 bytes/sec
+                                    try:
+                                        file_size = wav_path.stat().st_size - 44  # minus WAV header
+                                        estimated_duration = max(0.5, file_size / 32000)
+                                    except Exception:
+                                        # Fallback: ~150 WPM = 0.4s per word
+                                        word_count = len(sentence.split())
+                                        estimated_duration = max(1.0, word_count * 0.4)
+                                    logger.debug(f"  🔊 Sentence WAV: {wav_filename} ({estimated_duration:.1f}s)")
+                                else:
+                                    logger.warning(f"  ⚠️ Failed to generate WAV for sentence {idx+1}")
+                            
                             yield {
                                 'type': 'sentence_start',
                                 'unit_number': i,
@@ -946,91 +1054,63 @@ class AutonomousTeacher:
                                 'sentences': sentences,
                                 'sentence_index': idx,
                                 'sentence_text': sentence,
+                                'audio_url': audio_url,
+                                'audio_duration': round(estimated_duration, 2),
                                 'progress': f"{i}/{total_units}",
                                 'is_complete': False
                             }
                             
-                            # Small pause before speaking
-                            time.sleep(0.3)
-                            
-                            # PHASE 1 CORE: Break sentence into chunks for responsive interruption
-                            chunks = chunk_sentence(sentence)
-                            logger.debug(f"  📝 Sentence {idx+1} split into {len(chunks)} chunks")
-                            
-                            # Play each chunk separately
-                            # Interruption can occur BETWEEN chunks (after current chunk finishes)
-                            chunk_interrupted = False
-                            for chunk_idx, chunk in enumerate(chunks):
-                                # Check interruption BEFORE each chunk
-                                if self.teaching_state == TeachingState.INTERRUPTED:
-                                    logger.info(f"  🛑 Interrupted at chunk {chunk_idx+1}/{len(chunks)} of sentence {idx+1}")
-                                    chunk_interrupted = True
-                                    break  # Stop scheduling more chunks
-                                
-                                # Generate audio for this chunk (NO CACHE - Phase 1)
-                                # Uses _generate_audio_no_cache() to bypass sentence/lesson cache
-                                audio_file = self.tts_engine._generate_audio_no_cache(chunk)
-                                
-                                if audio_file:
-                                    import pygame
-                                    import os
-                                    
+                            # ── Wait for frontend playback ──
+                            # Instead of pygame polling, we wait the estimated duration.
+                            # The frontend plays audio via Web Audio API.
+                            # Check for interruption during the wait.
+                            if audio_url:
+                                wait_end = time.time() + estimated_duration
+                                while time.time() < wait_end:
+                                    if self.teaching_state == TeachingState.INTERRUPTED or getattr(self, 'qa_active', False):
+                                        logger.info(f"  🛑 Interrupted during sentence {idx+1}")
+                                        break
                                     try:
-                                        # Load and play chunk
-                                        pygame.mixer.music.load(str(audio_file))
-                                        pygame.mixer.music.play()
-                                        
-                                        # Wait for chunk to finish naturally
-                                        # Phase 1: Let current chunk complete (it's only 4-6 words)
-                                        # No aggressive interruption during chunk playback
-                                        while pygame.mixer.music.get_busy():
-                                            # Check if interrupted while chunk is playing
-                                            if self.teaching_state == TeachingState.INTERRUPTED:
-                                                # Don't stop mid-chunk, but mark for exit after
-                                                # This ensures clean audio stop (no cut-off words)
-                                                pass
-                                            pygame.time.Clock().tick(100)  # 10ms polling
-                                        
-                                        # Clean up temp file after playback
-                                        try:
-                                            os.unlink(audio_file)
-                                        except:
-                                            pass  # Ignore cleanup errors
-                                        
-                                        # Check interruption AFTER chunk finishes
-                                        if self.teaching_state == TeachingState.INTERRUPTED:
-                                            logger.info(f"  🛑 Interrupted after chunk {chunk_idx+1}/{len(chunks)}")
-                                            chunk_interrupted = True
-                                            break  # Exit chunk loop
-                                        
-                                        # Small pause between chunks (natural speech rhythm)
-                                        time.sleep(0.1)
-                                        
-                                    except Exception as e:
-                                        logger.error(f"  ✗ Chunk playback failed: {e}")
-                                        # Clean up on error
-                                        try:
-                                            os.unlink(audio_file)
-                                        except:
-                                            pass
+                                        event = self.event_queue.get_nowait()
+                                        self.qa_is_playing_audio = True
+                                        yield event
+                                        if isinstance(event, dict) and event.get('audio_duration'):
+                                            wait_until = time.time() + event['audio_duration']
+                                            while time.time() < wait_until:
+                                                time.sleep(0.1)
+                                        self.qa_is_playing_audio = False
+                                    except queue.Empty:
+                                        pass
+                                    time.sleep(0.1)  # 100ms polling
+                            else:
+                                # No audio — just pause briefly for text display
+                                time.sleep(0.5)
                             
-                            # If interrupted during chunks, wait and restart sentence
-                            if chunk_interrupted:
-                                logger.info(f"  ⏸️  Paused mid-sentence {idx+1} at chunk {chunk_idx+1}/{len(chunks)}")
-                                # Emit pause event
+                            # Handle interruption after sentence playback
+                            if self.teaching_state == TeachingState.INTERRUPTED or getattr(self, 'qa_active', False):
+                                logger.info(f"  ⏸️  Paused at sentence {idx+1}")
                                 yield {
                                     'type': 'paused',
                                     'message': 'Teaching paused mid-sentence',
                                     'paused_at_sentence': idx,
-                                    'paused_at_chunk': chunk_idx + 1,
-                                    'total_chunks': len(chunks),
                                     'unit_number': i
                                 }
                                 
                                 # Wait until resumed
-                                while self.teaching_state == TeachingState.INTERRUPTED:
-                                    time.sleep(0.5)
-                                
+                                while self.teaching_state == TeachingState.INTERRUPTED or getattr(self, 'qa_active', False):
+                                    try:
+                                        event = self.event_queue.get_nowait()
+                                        self.qa_is_playing_audio = True
+                                        yield event
+                                        if isinstance(event, dict) and event.get('audio_duration'):
+                                            wait_until = time.time() + event['audio_duration']
+                                            while time.time() < wait_until:
+                                                time.sleep(0.1)
+                                        self.qa_is_playing_audio = False
+                                    except queue.Empty:
+                                        pass
+                                    time.sleep(0.1)
+                               
                                 # Resumed! Restart this sentence from the beginning
                                 logger.info(f"  ▶️  Resumed - restarting sentence {idx+1} from beginning")
                                 yield {
@@ -1039,10 +1119,7 @@ class AutonomousTeacher:
                                     'resumed_at_sentence': idx,
                                     'unit_number': i
                                 }
-                                
-                                # Restart the sentence by NOT incrementing idx
-                                # The while loop will process this sentence again
-                                continue  # Skip to next while iteration (same idx)
+                                continue  # Restart this sentence
                             
                             # Yield sentence end (to remove bold)
                             yield {
@@ -1505,7 +1582,7 @@ Let's move on to the next lesson."""
         if self.voice_enabled and self.tts_engine:
             try:
                 logger.info("  🔊 Speaking: 'Let me repeat that.'")
-                self.tts_engine.speak_text("Let me repeat that.", sentence_by_sentence=False)
+                self._emit_qa_audio("Let me repeat that.")
                 time.sleep(0.5)  # Brief pause before resuming
             except Exception as e:
                 logger.error(f"  ✗ Failed to speak resume message: {e}")

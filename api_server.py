@@ -296,6 +296,17 @@ def start_teaching():
         print(f"✅ Starting new teaching session for PDF: {pdf_hash}")
         print(f"📚 Curriculum has {len(curriculum)} units")
         
+        # Clean up old generated audio files from previous sessions
+        audio_dir = os.path.join(os.path.dirname(__file__), 'web', 'audio')
+        if os.path.isdir(audio_dir):
+            for f in os.listdir(audio_dir):
+                if f.startswith('sentence_') and f.endswith('.wav'):
+                    try:
+                        os.unlink(os.path.join(audio_dir, f))
+                    except Exception:
+                        pass
+            print(f"🧹 Cleaned old audio files from web/audio/")
+        
         # Create autonomous teacher
         teacher = AutonomousTeacher(
             vector_database=db,

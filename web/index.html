@@ -13,6 +13,16 @@
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap"
         rel="stylesheet">
+
+    <!-- Import map for Three.js (required by TalkingHead avatar engine) -->
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js/+esm",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+        }
+    }
+    </script>
 </head>
 
 <body>
@@ -227,50 +237,38 @@
                 </div>
             </section>
 
-            <!-- Teaching Section -->
+            <!-- Teaching Section — Projector Mode (split-screen) -->
             <section id="teach" class="content-section">
-                <div class="section-header">
-                    <h1 class="section-title">Autonomous Teaching</h1>
-                    <p class="section-subtitle">Watch Senku teach the entire curriculum automatically</p>
-                </div>
 
-                <div class="teaching-container">
-                    <div class="empty-state" id="teachingEmpty">
-                        <div class="empty-icon">
-                            <svg width="80" height="80" viewBox="0 0 80 80" fill="none" stroke="currentColor"
-                                stroke-width="2">
-                                <circle cx="40" cy="40" r="30" />
-                                <path d="M32 30l20 10-20 10V30z" />
-                            </svg>
-                        </div>
-                        <h3 class="empty-title">Ready to Start Teaching</h3>
-                        <p class="empty-subtitle">Process a textbook and extract curriculum to begin</p>
+                <!-- Empty state (shown before teaching starts) -->
+                <div class="projector-empty" id="teachingEmpty">
+
+                    <!-- Avatar container — TalkingHead renders its own canvas inside -->
+                    <div id="avatarIdleHome">
+                        <div id="avatarContainer"></div>
+                    </div>
+
+                    <div class="idle-actions">
                         <button class="btn-primary" id="startTeachingBtn" disabled>
                             <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
                                 <path d="M6 4l10 6-10 6V4z" />
                             </svg>
                             Start Autonomous Teaching
                         </button>
+                        <p class="idle-hint" id="teachingEmptyHint">Process a textbook and extract curriculum to begin
+                        </p>
                     </div>
+                </div>
 
-                    <div class="teaching-active" id="teachingActive" style="display: none;">
-                        <div class="teaching-progress">
-                            <div class="progress-header">
-                                <h3 class="progress-title" id="currentLessonTitle">Unit 1</h3>
-                                <span class="progress-counter" id="lessonCounter">1 / 10</span>
-                            </div>
-                            <div class="progress-bar-large">
-                                <div class="progress-fill-large" id="teachingProgress"></div>
-                            </div>
+                <!-- Active teaching — split-screen projector layout -->
+                <div class="projector-layout" id="teachingActive" style="display: none;">
+
+                    <!-- LEFT PANEL — 3D Avatar (canvas is moved here by JS) -->
+                    <div class="projector-left">
+                        <div class="projector-avatar-wrap" id="avatarProjectorHome">
+                            <!-- canvas moves here when teaching starts -->
                         </div>
-
-                        <div class="lecture-display" id="lectureDisplay">
-                            <div class="lecture-content" id="lectureContent">
-                                <!-- Lecture text will be displayed here -->
-                            </div>
-                        </div>
-
-                        <div class="teaching-controls">
+                        <div class="projector-controls">
                             <button class="btn-danger" id="stopBtn">
                                 <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
                                     <rect x="5" y="5" width="10" height="10" />
@@ -279,6 +277,25 @@
                             </button>
                         </div>
                     </div>
+
+                    <!-- RIGHT PANEL — Text + Progress -->
+                    <div class="projector-right">
+                        <div class="projector-progress">
+                            <div class="progress-header">
+                                <h3 class="progress-title" id="currentLessonTitle">Unit 1</h3>
+                                <span class="progress-counter" id="lessonCounter">1 / 10</span>
+                            </div>
+                            <div class="progress-bar-large">
+                                <div class="progress-fill-large" id="teachingProgress"></div>
+                            </div>
+                        </div>
+                        <div class="projector-text-panel" id="lectureDisplay">
+                            <div class="lecture-content" id="lectureContent">
+                                <!-- Lecture text will be displayed here -->
+                            </div>
+                        </div>
+                    </div>
+
                 </div>
             </section>
         </div>
@@ -289,6 +306,44 @@
 
     <!-- Scripts -->
     <script src="app.js"></script>
+    <!-- TalkingHead Avatar Engine (ES module) -->
+    <script type="module">
+        import {
+            initTalkingHead,
+            speakSentence,
+            speakAudioBuffer,
+            setExpression,
+            stopSpeaking,
+            isReady,
+            getHead,
+            unlockAudio
+        } from './avatar/talkingHeadEngine.js';
+
+        // Expose on window so non-module app.js can call these
+        window.SenkuAvatar = {
+            speakSentence,
+            speakAudioBuffer,
+            setExpression,
+            stopSpeaking,
+            isReady,
+            getHead,
+            unlockAudio
+        };
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            const container = document.getElementById('avatarContainer');
+            if (!container) {
+                console.error('avatarContainer not found');
+                return;
+            }
+            try {
+                await initTalkingHead(container);
+                console.log('[index] SenkuAvatar bridge ready on window.SenkuAvatar');
+            } catch (err) {
+                console.error('Failed to load TalkingHead avatar:', err);
+            }
+        });
+    </script>
 </body>
 
 </html>

@@ -14,13 +14,17 @@ Features:
 
 import logging
 import re
+import shutil
 from typing import Optional, List
 import requests
 import base64
 import os
 from pathlib import Path
 import tempfile
-import pygame
+try:
+    import pygame
+except ImportError:
+    pygame = None
 from dotenv import load_dotenv
 
 # Import Piper TTS for offline fallback
@@ -92,7 +96,7 @@ class TTSEngine:
         
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         
-        # Initialize pygame mixer for audio playback
+        # Initialize pygame mixer for audio playback (optional — frontend handles audio now)
         self._initialize_audio()
         
         # Initialize Piper TTS for offline fallback
@@ -138,22 +142,17 @@ class TTSEngine:
         Pause current audio playback WITHOUT stopping Piper process.
         
         SOFT PAUSE for student interruptions:
-        - Stops pygame audio playback immediately
+        - Stops pygame audio playback immediately (if pygame active)
         - Does NOT terminate Piper process (keeps it alive)
         - Does NOT unload ONNX model
         - Allows quick resume without startup overhead
         
-        Use this for:
-        - Student interruptions ("Hey teacher")
-        - Temporary pause during teaching
-        - Any scenario where teaching will resume soon
-        
-        Do NOT use this for:
-        - End of teaching session (use stop_persistent_piper instead)
-        - Fatal errors (use stop_persistent_piper instead)
+        Note: With frontend audio playback, this is a no-op for pygame.
+              Frontend handles pause via stopSpeaking().
         """
         try:
-            pygame.mixer.music.stop()
+            if pygame and pygame.mixer.get_init():
+                pygame.mixer.music.stop()
             logger.info("🔇 Audio paused (Piper process still alive)")
         except Exception as e:
             logger.error(f"Failed to pause audio: {e}")
@@ -180,15 +179,16 @@ class TTSEngine:
                 logger.error(f"Error stopping persistent Piper: {e}")
     
     def _initialize_audio(self):
-        """Initialize pygame mixer for audio playback."""
+        """Initialize pygame mixer for audio playback (optional — frontend handles audio now)."""
+        if pygame is None:
+            logger.info("ℹ️ pygame not available — frontend will handle audio playback")
+            return
         try:
             pygame.mixer.init()
             pygame.mixer.music.set_volume(self.volume)
             logger.info("✓ Audio playback engine initialized successfully")
-            
         except Exception as e:
-            logger.error(f"Failed to initialize audio engine: {e}")
-            raise
+            logger.warning(f"pygame mixer init failed (frontend will handle audio): {e}")
     
     def _generate_audio(self, text: str) -> Optional[Path]:
         """
@@ -866,7 +866,11 @@ class TTSEngine:
             volume: Volume level (0.0 to 1.0)
         """
         self.volume = max(0.0, min(1.0, volume))
-        pygame.mixer.music.set_volume(self.volume)
+        try:
+            if pygame and pygame.mixer.get_init():
+                pygame.mixer.music.set_volume(self.volume)
+        except Exception:
+            pass
         logger.info(f"Volume updated to {self.volume}")
     
     
@@ -901,10 +905,57 @@ class TTSEngine:
     def stop(self):
         """Stop current speech."""
         try:
-            pygame.mixer.music.stop()
+            if pygame and pygame.mixer.get_init():
+                pygame.mixer.music.stop()
             logger.info("Speech stopped")
         except Exception as e:
             logger.error(f"Failed to stop speech: {e}")
+    
+    def generate_sentence_wav(self, sentence: str, output_path: Path) -> bool:
+        """
+        Generate a WAV file for a full sentence and save it to output_path.
+        
+        Uses persistent Piper if available, falls back to one-shot.
+        The caller is responsible for serving and cleaning up the file.
+        
+        Args:
+            sentence: The sentence text to synthesize.
+            output_path: Where to write the final WAV file.
+        
+        Returns:
+            True if the WAV was written successfully, False otherwise.
+        """
+        if not sentence or not sentence.strip():
+            return False
+        
+        clean_text = self._clean_text_for_tts(sentence)
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        
+        # Try Piper persistent mode first (fast, no startup overhead)
+        if self.piper_tts:
+            try:
+                if hasattr(self.piper_tts, 'piper_process') and self.piper_tts.piper_process:
+                    success = self.piper_tts.generate_chunk_persistent(clean_text, output_path)
+                else:
+                    success = self.piper_tts.generate(clean_text, output_path)
+                
+                if success and output_path.exists() and output_path.stat().st_size > 44:
+                    logger.debug(f"✓ Sentence WAV generated: {output_path.name}")
+                    return True
+            except Exception as e:
+                logger.warning(f"Piper failed for sentence WAV: {e}")
+        
+        # Fallback: try _generate_audio (which may use Inworld API)
+        try:
+            cached_path = self._generate_audio(sentence)
+            if cached_path and cached_path.exists():
+                shutil.copy2(str(cached_path), str(output_path))
+                return True
+        except Exception as e:
+            logger.warning(f"Fallback audio generation failed: {e}")
+        
+        return False
     
     def cleanup(self):
         """Cleanup TTS engine resources.
@@ -912,8 +963,9 @@ class TTSEngine:
         Note: Audio cache is preserved to avoid re-fetching from Inworld API.
         """
         try:
-            pygame.mixer.music.stop()
-            pygame.mixer.quit()
+            if pygame and pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+                pygame.mixer.quit()
             
             # DO NOT delete audio cache - we want to keep it for future use
             # The cache saves API calls and preserves audio from free TTS period

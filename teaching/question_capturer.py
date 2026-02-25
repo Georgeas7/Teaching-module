@@ -201,8 +201,8 @@ class QuestionCapturer:
             # Recording state
             recording_started = False
             recorded_frames = []
-            silence_frames = 0
-            max_silence_frames = int(SILENCE_STOP_MS / FRAME_MS)
+            last_speech_timestamp = None
+            silence_threshold_seconds = 5.0
             max_total_frames = int(MAX_RECORD_SECONDS * 1000 / FRAME_MS)
             
             # Open audio stream
@@ -249,6 +249,7 @@ class QuestionCapturer:
                                 # Speech detected! Start recording
                                 logger.info(f"  🎤 Speech detected (prob={speech_prob:.2f}) - recording started")
                                 recording_started = True
+                                last_speech_timestamp = time.time()
                                 
                                 # Prepend buffered frames to recording
                                 for buffered_frame in pre_roll_buffer:
@@ -256,12 +257,12 @@ class QuestionCapturer:
                                 
                                 # Add current frame
                                 recorded_frames.append(audio_float32)
-                                silence_frames = 0
                         else:
                             # Fallback: Start recording immediately if VAD unavailable
                             if frame_count == 0:
                                 logger.warning("  ⚠️  VAD unavailable - using immediate recording")
                                 recording_started = True
+                                last_speech_timestamp = time.time()
                             
                             if recording_started:
                                 recorded_frames.append(audio_float32)
@@ -280,26 +281,21 @@ class QuestionCapturer:
                             
                             # Threshold: 0.5 (speech if probability > 0.5)
                             if speech_prob > 0.5:
-                                # Speech detected - reset silence counter
-                                silence_frames = 0
-                            else:
-                                # Silence detected - increment counter
-                                silence_frames += 1
+                                last_speech_timestamp = time.time()
                                 
-                                # Check if sustained silence threshold reached
-                                if silence_frames >= max_silence_frames:
-                                    logger.info(f"  🔇 Sustained silence detected ({SILENCE_STOP_MS}ms) - stopping")
-                                    break
+                            # Check time elapsed since last speech
+                            if time.time() - last_speech_timestamp > silence_threshold_seconds:
+                                logger.info(f"🛑 Silence detected (5s) — stopping recording early")
+                                break
                         else:
                             # Fallback: Simple energy-based silence detection
                             rms = np.sqrt(np.mean(audio_float32**2))
-                            if rms < MIN_RMS_THRESHOLD:
-                                silence_frames += 1
-                                if silence_frames >= max_silence_frames:
-                                    logger.info(f"  🔇 Silence detected (energy-based) - stopping")
-                                    break
-                            else:
-                                silence_frames = 0
+                            if rms >= MIN_RMS_THRESHOLD:
+                                last_speech_timestamp = time.time()
+                                
+                            if time.time() - last_speech_timestamp > silence_threshold_seconds:
+                                logger.info(f"🛑 Silence detected (5s) — stopping recording early")
+                                break
                     
                     frame_count += 1
                 

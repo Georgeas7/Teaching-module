@@ -1277,3 +1277,246 @@ body {
     -webkit-text-fill-color: transparent;
     background-clip: text;
 }
+
+/* =============================================
+   PROJECTOR MODE — Split-Screen Teaching Layout
+   ============================================= */
+
+/* Lock page scroll when projector is active */
+html.projector-active,
+html.projector-active body {
+    overflow: hidden;
+    height: 100vh;
+}
+
+/* Break out of the main-container when projector is active */
+html.projector-active .navbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 100;
+}
+
+html.projector-active .main-container {
+    max-width: 100%;
+    padding: 0;
+    gap: 0;
+    margin: 0;
+    height: calc(100vh - 56px);
+    margin-top: 56px;
+    /* navbar height */
+}
+
+html.projector-active .content-area {
+    height: 100%;
+    overflow: hidden;
+}
+
+html.projector-active #teach.content-section.active {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+/* Empty/idle state wrapper — centered vertically */
+.projector-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: calc(100vh - 160px);
+    gap: 2rem;
+    padding: 2rem;
+}
+
+/* Avatar container sizing (TalkingHead creates its own canvas) */
+#avatarContainer {
+    width: 500px;
+    height: 500px;
+    max-width: 100%;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    background: rgba(10, 10, 30, 0.5);
+    border: 1px solid rgba(102, 126, 234, 0.3);
+    box-shadow: 0 0 40px rgba(102, 126, 234, 0.15);
+}
+
+/* Start button + hint below the canvas */
+.idle-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+}
+
+.idle-hint {
+    font-size: 0.875rem;
+    color: var(--text-muted);
+    margin: 0;
+}
+
+/* Hide idle state when projector (teaching) is active */
+html.projector-active .projector-empty {
+    display: none !important;
+}
+
+/* Split-screen container — hidden by default, shown via projector-active */
+.projector-layout {
+    display: none;
+    flex-direction: row;
+    width: 100%;
+    height: 100%;
+    flex: 1;
+    gap: 0;
+}
+
+/* Only show when projector mode is active */
+html.projector-active .projector-layout {
+    display: flex;
+    flex-direction: row;
+}
+
+/* ── LEFT PANEL (40 %) — Avatar ── */
+.projector-left {
+    flex: 0 0 40%;
+    min-width: 320px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1.5rem;
+    padding: 1.5rem;
+    background: rgba(10, 10, 30, 0.6);
+    border-right: 1px solid var(--border-color);
+    position: relative;
+    overflow: hidden;
+}
+
+.projector-avatar-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    width: 100%;
+}
+
+.projector-avatar-wrap #avatarContainer {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    border-radius: var(--radius-lg);
+    border: 1px solid rgba(102, 126, 234, 0.3);
+    background: rgba(10, 10, 30, 0.5);
+    box-shadow: 0 0 40px rgba(102, 126, 234, 0.15);
+}
+
+.projector-controls {
+    display: flex;
+    gap: 1rem;
+    justify-content: center;
+    padding-bottom: 0.5rem;
+}
+
+/* ── RIGHT PANEL (60 %) — Progress + Text ── */
+.projector-right {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: rgba(15, 15, 30, 0.5);
+}
+
+.projector-progress {
+    flex-shrink: 0;
+    padding: 1.25rem 2rem;
+    background: var(--bg-glass);
+    border-bottom: 1px solid var(--border-color);
+}
+
+/* ── Scrollable text area ── */
+.projector-text-panel {
+    flex: 1;
+    overflow-y: auto;
+    scroll-behavior: smooth;
+    padding: 2rem 2.5rem;
+    /* Fade-out hints at top and bottom */
+    mask-image: linear-gradient(to bottom,
+            transparent 0%,
+            black 5%,
+            black 95%,
+            transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom,
+            transparent 0%,
+            black 5%,
+            black 95%,
+            transparent 100%);
+}
+
+/* Custom scrollbar  */
+.projector-text-panel::-webkit-scrollbar {
+    width: 6px;
+}
+
+.projector-text-panel::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.projector-text-panel::-webkit-scrollbar-thumb {
+    background: rgba(102, 126, 234, 0.3);
+    border-radius: 3px;
+}
+
+.projector-text-panel::-webkit-scrollbar-thumb:hover {
+    background: rgba(102, 126, 234, 0.5);
+}
+
+/* ── Sentence styles inside projector ── */
+.projector-text-panel .lecture-content {
+    font-size: 1.25rem;
+    line-height: 2;
+    color: var(--text-secondary);
+}
+
+.projector-text-panel .sentence {
+    display: inline;
+    transition: color 0.3s ease, opacity 0.3s ease, text-shadow 0.3s ease;
+    opacity: 0.55;
+    cursor: default;
+}
+
+.projector-text-panel .sentence.active {
+    color: #ffffff;
+    opacity: 1;
+    font-weight: 600;
+    text-shadow: 0 0 12px rgba(102, 126, 234, 0.5);
+}
+
+/* Already-spoken sentences are slightly brighter than upcoming ones */
+.projector-text-panel .sentence.spoken {
+    color: var(--text-secondary);
+    opacity: 0.75;
+}
+
+/* ── Responsive: stack on small screens ── */
+@media (max-width: 900px) {
+    .projector-layout {
+        flex-direction: column;
+        height: auto;
+        min-height: calc(100vh - 80px);
+    }
+
+    .projector-left {
+        width: 100%;
+        min-width: unset;
+        height: 340px;
+        border-right: none;
+        border-bottom: 1px solid var(--border-color);
+    }
+
+    .projector-right {
+        width: 100%;
+        flex: 1;
+        min-height: 50vh;
+    }
+}
