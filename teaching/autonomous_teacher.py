@@ -257,6 +257,13 @@ class AutonomousTeacher:
         self.qa_active = False
         self.qa_is_playing_audio = False
         
+        # Cooldown: prevent wake-word spam after a QA interaction
+        self._last_qa_end_time = 0       # timestamp of last QA session end
+        self._qa_cooldown_seconds = 25   # seconds to ignore wake words after QA
+
+        # Interrupt limit: MAX 2 interruptions per lecture
+        self.interrupts_left = 2
+        
         # Voice interaction state manager (LISTENING / PROCESSING / SPEAKING)
         self.voice_state = get_voice_state_manager()
         
@@ -357,9 +364,14 @@ class AutonomousTeacher:
         if self.wake_word_detector:
             self.wake_word_detector.stop_listening()
             self.wake_word_detector = None
-        
+
         self.wake_word_detection_enabled = False
         logger.info("🎤 Wake-word detection disabled")
+
+    def reset_interrupt_count(self):
+        """Reset interrupt counter to MAX 2 for a new lecture."""
+        self.interrupts_left = 2
+        logger.info("🔄 Interrupt count reset (2 interruptions allowed)")
     
     def _emit_qa_audio(self, text: str):
         """
@@ -405,105 +417,121 @@ class AutonomousTeacher:
     def _on_wake_word_detected(self):
         """
         Callback triggered when wake word is detected.
-        
-        INTERACTION STATE MACHINE FLOW (MULTI-QUESTION MODE):
-        1. LISTENING → interrupt teacher, set qa_active = True
-        2. Wait for question (up to 15s). If silent/continue, break loop.
-        3. LISTENING → PROCESSING: pause audio subsystems, run Ollama
-        4. PROCESSING → SPEAKING: QA is streaming, event_queue yields audio
-        5. Wait until QA audio finishes playing in frontend
-        6. SPEAKING → LISTENING: repeat from step 2 for follow-up questions
-        7. On break: qa_active = False, resume teaching
+
+        SINGLE-QUESTION INTERACTION FLOW:
+        1. Ignore if QA is already active or cooldown is active.
+        2. Pause teacher immediately.
+        3. Mute audio, wait for echo drain.
+        4. Capture ONE question (5-second timeout for speech start).
+        5. If no question captured → say "Let's continue" → auto-resume.
+        6. Process question with Ollama (streaming).
+        7. Play answer via TTS.
+        8. Auto-resume lecture from where it stopped.
+        9. Start cooldown period to prevent wake-word spam.
         """
+        # Guard: already in a QA session
         if getattr(self, 'qa_active', False):
             logger.info("  ⚠️  Wake word detected but QA session is already active - ignoring")
             return
-            
+
+        # Guard: cooldown period active (prevents spam)
+        now = time.time()
+        if now - getattr(self, '_last_qa_end_time', 0) < getattr(self, '_qa_cooldown_seconds', 25):
+            remaining = getattr(self, '_qa_cooldown_seconds', 25) - (now - self._last_qa_end_time)
+            logger.info(f"  ⏳ Wake word ignored — cooldown active ({remaining:.0f}s remaining)")
+            return
+
+        # Guard: interrupt limit reached (MAX 2 per lecture)
+        if getattr(self, 'interrupts_left', 2) <= 0:
+            logger.info("  🚫 Interrupt limit reached — no more interruptions allowed")
+            # Emit message to student without pausing lecture
+            if self.voice_enabled and self.tts_engine:
+                self._emit_qa_audio("We'll have a doubt clearance session at the end of the class.")
+            return
+
         self.qa_active = True
-        logger.info("🎤 WAKE WORD DETECTED: hey teacher. Entering QA Session.")
-        
-        # Step 1: Pause teacher immediately (still in LISTENING state)
+        # Decrement interrupt counter
+        self.interrupts_left = getattr(self, 'interrupts_left', 2) - 1
+        logger.info(f"🎤 WAKE WORD DETECTED. Entering single-question QA. ({self.interrupts_left} interruptions remaining)")
+
+        # Step 1: Pause teacher immediately
         self.interrupt()
-        
+
         try:
-            while self.qa_active:
-                # Step 2: Mute audio output to prevent echo capture
-                from teaching.audio_control import mute_output
-                mute_output()
-                
-                # Step 3: Wait for echo drain (400ms)
-                logger.info("  🔇 Audio muted - waiting for echo drain (400ms)...")
-                time.sleep(0.4)
-                
-                # Step 4: Capture question (mic is still active for this)
-                if not self.question_capturer:
-                    from teaching.question_capturer import get_question_capturer
-                    self.question_capturer = get_question_capturer()
-                
-                # We wait 15 seconds for a follow up question.
-                question = self.question_capturer.capture_question(timeout=15)
-                
-                if not question:
-                    logger.warning("  ⚠️  No question captured or 15s silence reached. Ending QA.")
-                    break
-                
+            # Step 2: Mute audio output to prevent echo capture
+            from teaching.audio_control import mute_output
+            mute_output()
+
+            # Step 3: Wait for echo drain (400ms)
+            logger.info("  🔇 Audio muted - waiting for echo drain (400ms)...")
+            time.sleep(0.4)
+
+            # Step 4: Capture ONE question (5-second timeout)
+            if not self.question_capturer:
+                from teaching.question_capturer import get_question_capturer
+                self.question_capturer = get_question_capturer()
+
+            question = self.question_capturer.capture_question(timeout=5)
+
+            if not question:
+                # No speech detected within timeout → auto-resume
+                logger.warning("  ⚠️  No question captured within 5s. Auto-resuming.")
+                if self.voice_enabled and self.tts_engine:
+                    self._emit_qa_audio("Let's continue the lecture.")
+                    # Wait for that audio to finish
+                    while not self.event_queue.empty() or getattr(self, 'qa_is_playing_audio', False):
+                        time.sleep(0.1)
+                    time.sleep(0.3)
+            else:
                 logger.info(f"  📝 Question: '{question}'")
-                
-                # Multi-question logic end check
-                if question.lower().strip().strip('.!?') in ["continue", "go on", "resume", "that's all", "keep going", "thank you"]:
-                    logger.info("  ▶️  Student requested to continue lesson")
-                    break
-                
+
                 # Step 5: LISTENING → PROCESSING
-                # Pauses mic, VAD, wake-word to free resources for Ollama
                 self.voice_state.transition_to_processing()
-                
-                # Step 6: Answer question with Ollama (RAM guard inside)
+
+                # Step 6: Answer question with Ollama (streaming)
                 answer = self._answer_question(question)
-                
+
                 # Step 7: PROCESSING → SPEAKING
                 self.voice_state.transition_to_speaking()
-                
+
                 time.sleep(0.5)
-                
-                # Wait for Q&A audio events to finish playing before listening for next question
-                # This ensures we don't start listening while the TTS is speaking
-                logger.info("  ⏳ Waiting for audio playback to finish...")
+
+                # Wait for TTS answer audio to finish playing
+                logger.info("  ⏳ Waiting for answer audio to finish...")
                 while not self.event_queue.empty() or getattr(self, 'qa_is_playing_audio', False):
                     time.sleep(0.1)
-                
-                # Let audio completely echo-drain
+
+                # Echo drain after answer
                 time.sleep(0.5)
-                
-                # Transition back to listening for follow-up questions
-                self.voice_state.transition_to_listening()
-                logger.info("  👂 QA Session open: Listening for follow-up questions... (Say 'continue' to resume teaching)")
-                
+
         except Exception as e:
             logger.error(f"  ✗ Q&A failed: {e}")
             import traceback
             logger.debug(traceback.format_exc())
             if self.voice_enabled and self.tts_engine:
                 self._emit_qa_audio("Sorry, I had trouble with that.")
-            self.voice_state.transition_to_listening()
 
         finally:
             self.qa_active = False
 
-            # Wait for any final error fallback audio to finish playing
+            # Wait for any remaining audio events to drain
             while not self.event_queue.empty() or getattr(self, 'qa_is_playing_audio', False):
                 time.sleep(0.1)
 
-            # Step 8: Resume teaching
-            logger.info("  ▶️  Ending QA Session. Resuming teaching...")
+            # Step 8: Auto-resume teaching
+            logger.info("  ▶️  Auto-resuming lecture...")
             if not self.voice_state.is_listening:
                 self.voice_state.transition_to_listening()
-            
+
             if self.voice_enabled and self.tts_engine:
                 self._emit_qa_audio("Let me continue where I left off.")
                 time.sleep(0.3)
-                
+
             self.resume()
+
+            # Step 9: Start cooldown — ignore wake words for N seconds
+            self._last_qa_end_time = time.time()
+            logger.info(f"  🔒 Cooldown started ({getattr(self, '_qa_cooldown_seconds', 25)}s)")
     
     def _answer_question(self, question: str) -> str:
         """
@@ -839,6 +867,8 @@ class AutonomousTeacher:
         if self.voice_enabled:
             try:
                 self.enable_wake_word_detection()
+                # Reset interrupt counter for new lecture (MAX 2 interruptions)
+                self.reset_interrupt_count()
             except Exception as e:
                 logger.warning(f"Failed to start wake-word detector: {e}")
                 logger.info("Teaching will continue without wake-word detection")

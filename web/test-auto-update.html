@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Test Auto-Update - Senku</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 800px;
+      margin: 2rem auto;
+      padding: 2rem;
+      background: #0f172a;
+      color: #e2e8f0;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 1.5rem;
+      margin-bottom: 1rem;
+    }
+    button {
+      background: #818cf8;
+      color: white;
+      border: none;
+      padding: 0.75rem 1.5rem;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 1rem;
+    }
+    button:hover {
+      background: #6366f1;
+    }
+    .success { color: #4ade80; }
+    .info { color: #60a5fa; }
+    .warning { color: #fbbf24; }
+    pre {
+      background: #0f172a;
+      padding: 1rem;
+      border-radius: 4px;
+      overflow-x: auto;
+    }
+  </style>
+</head>
+<body>
+  <h1>🧪 Test Auto-Update Feature</h1>
+
+  <div class="card">
+    <h2>Test Instructions</h2>
+    <ol>
+      <li>Click the button below to create a test session</li>
+      <li>The session will be scheduled to go LIVE in <strong>1 minute</strong></li>
+      <li>Open the main app and sign in as class: <code>Class 8</code> / <code>class8pass</code></li>
+      <li>Watch the dashboard auto-update when the session goes live</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <button onclick="createTestSession()">➕ Create Test Session (Goes Live in 1min)</button>
+    <div id="output" style="margin-top: 1rem;"></div>
+  </div>
+
+  <script>
+    function createTestSession() {
+      const output = document.getElementById('output');
+
+      // Calculate time for 1 minute from now
+      const now = new Date();
+      const scheduledTime = new Date(now.getTime() + 60000); // +1 minute
+
+      const dateStr = scheduledTime.toISOString().split('T')[0]; // YYYY-MM-DD
+      const timeStr = scheduledTime.toTimeString().split(' ')[0].substring(0, 5); // HH:MM
+
+      // Load existing sessions
+      const sessionsJson = localStorage.getItem('senku_sessions');
+      const sessions = sessionsJson ? JSON.parse(sessionsJson) : [];
+
+      // Generate new session ID
+      const sessionId = 'session-test-' + Date.now();
+
+      // Create test session
+      const testSession = {
+        id: sessionId,
+        title: 'Auto-Update Test Session',
+        classId: 'class8',
+        className: 'Class 8',
+        teacherId: 'teacher1',
+        teacherName: 'Anita Joseph',
+        scheduledDate: dateStr,
+        scheduledTime: timeStr,
+        durationMinutes: 45,
+        pdfHash: null,
+        pdfPath: null,
+        notes: 'This is a test session to verify auto-update functionality',
+        status: 'upcoming',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+
+      // Add to sessions
+      sessions.push(testSession);
+
+      // Save back to localStorage
+      localStorage.setItem('senku_sessions', JSON.stringify(sessions));
+
+      output.innerHTML = `
+        <div class="success">✅ Test session created successfully!</div>
+        <pre>${JSON.stringify(testSession, null, 2)}</pre>
+        <div class="info">
+          📅 Scheduled for: <strong>${dateStr} at ${timeStr}</strong><br>
+          ⏰ Will go LIVE in: <strong>~60 seconds</strong><br>
+          🎓 Class: <strong>Class 8</strong>
+        </div>
+        <div class="warning">
+          <br>
+          <strong>Next steps:</strong><br>
+          1. Open <a href="index.html" style="color: #60a5fa;">index.html</a><br>
+          2. Login as "Class 8" (password: class8pass)<br>
+          3. Watch the dashboard - it should auto-update and auto-navigate!
+        </div>
+      `;
+    }
+  </script>
+</body>
+</html>

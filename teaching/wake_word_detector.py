@@ -84,20 +84,24 @@ class WakeWordDetector:
             logger.info("Loading Porcupine wake-word engine...")
             
             # Use built-in keyword for now (you can train custom "hey teacher" later)
-            # Available built-in keywords: alexa, americano, blueberry, bumblebee, 
-            # computer, grapefruit, grasshopper, hey google, hey siri, jarvis, 
+            # Available built-in keywords: alexa, americano, blueberry, bumblebee,
+            # computer, grapefruit, grasshopper, hey google, hey siri, jarvis,
             # ok google, picovoice, porcupine, terminator
-            
+
             # For Phase 1, we'll use "computer" as it's easy to say and natural
             # TODO: Train custom "hey teacher" keyword for production
+            # SENSITIVITY ADJUSTED: 0.7 for better detection at moderate distance
+            # Lower value = more sensitive = works from farther away
+            # Trade-off: slightly higher false positive rate (acceptable for classroom)
             self.porcupine = pvporcupine.create(
                 access_key=access_key,
                 keywords=["computer"],  # Say "computer" to trigger
-                sensitivities=[0.95]  # 0.0 (least sensitive) to 1.0 (most sensitive) - HIGH sensitivity for noisy environments
+                sensitivities=[0.7]  # 0.0 (least sensitive) to 1.0 (most sensitive) - MEDIUM-HIGH sensitivity for moderate distance
             )
             
             logger.info(f"✓ Porcupine loaded (sample_rate={self.porcupine.sample_rate} Hz)")
             logger.info(f"  Wake phrase: 'computer' (built-in keyword)")
+            logger.info(f"  Sensitivity: 0.7 (optimized for moderate distance)")
             logger.info(f"  ⚠️  TODO: Train custom 'hey teacher' keyword")
             
             # Start listener thread
@@ -169,16 +173,36 @@ class WakeWordDetector:
                     # Check if wake word detected
                     if keyword_index >= 0:
                         logger.info("🎤 WAKE WORD DETECTED: 'computer'")
+                        print("Wake word detected")  # Debug log
                         self.wake_word_triggered = True
-                        
-                        # Immediate acknowledgement: Say "yes please" using Windows SAPI
+
+                        # STEP 1: STOP ALL CURRENT TTS PLAYBACK IMMEDIATELY
+                        # This prevents audio overlap between teaching and acknowledgement
+                        try:
+                            from teaching.audio_control import mute_output
+                            print("Stopping TTS...")  # Debug log
+                            mute_output()  # Stops pygame audio if playing
+                            logger.info("  🔇 Stopped current TTS playback")
+                        except Exception as e:
+                            logger.warning(f"Failed to stop TTS: {e}")
+
+                        # STEP 2: Signal frontend to stop audio playback
+                        # The frontend needs to stop any ongoing Web Audio API playback
+                        # This is handled by the autonomous_teacher.py callback
+
+                        # STEP 3: Wait for audio system to clear (brief echo drain)
+                        import time
+                        time.sleep(0.3)  # 300ms for audio to stop
+
+                        # STEP 4: Play acknowledgement AFTER stopping current audio
                         # This runs in a separate thread to avoid blocking wake word detection
                         def _speak_acknowledgement():
                             try:
+                                print("Starting acknowledgement...")  # Debug log
                                 import pyttsx3
                                 engine = pyttsx3.init()
                                 engine.setProperty('rate', 180)  # Slightly faster speech
-                                engine.say("Yes please")
+                                engine.say("Yes, what is your question?")
                                 engine.runAndWait()
                                 engine.stop()
                             except Exception as e:
@@ -188,21 +212,20 @@ class WakeWordDetector:
                                     winsound.Beep(800, 200)
                                 except Exception:
                                     pass
-                        
+
                         # Run acknowledgement in background thread (non-blocking)
                         import threading
                         ack_thread = threading.Thread(target=_speak_acknowledgement, daemon=True)
                         ack_thread.start()
-                        
-                        # Trigger callback
+
+                        # STEP 5: Trigger callback (interrupts teaching)
                         if self.on_wake_word_detected:
                             try:
                                 self.on_wake_word_detected()
                             except Exception as e:
                                 logger.error(f"Error in wake-word detection callback: {e}")
-                        
+
                         # Debounce delay to avoid multiple triggers
-                        import time
                         time.sleep(2.0)
                     
                 except Exception as e:

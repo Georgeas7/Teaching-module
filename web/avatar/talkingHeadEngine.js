@@ -25,8 +25,8 @@ let head = null;       // TalkingHead instance
 let ready = false;     // true after model loads
 
 // ── Default avatar config ──────────────────────────────────────
-// Use male model if available, otherwise fallback to brunette
-const AVATAR_URL = './avatar/models/model.glb';
+// Use brunette model (verified working)
+const AVATAR_URL = './avatar/models/brunette.glb';
 const AVATAR_FALLBACK = './avatar/models/brunette.glb';
 
 const DEFAULT_OPTS = {
@@ -74,9 +74,9 @@ export async function initTalkingHead(containerEl, opts = {}) {
     // Create TalkingHead instance (sets up Three.js scene internally)
     head = new TalkingHead(containerEl, mergedOpts);
 
-    // Determine model URL — try male model first, fall back to brunette
+    // Determine model URL — use brunette model as default
     let avatarUrl = opts.avatarUrl || AVATAR_URL;
-    let avatarBody = opts.avatarBody || 'M';  // Male by default with model.glb
+    let avatarBody = opts.avatarBody || 'F';  // Female brunette model
 
     // Check if preferred model exists by trying to load it
     // If it fails, we'll catch the error and use the fallback

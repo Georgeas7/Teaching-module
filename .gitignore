@@ -70,3 +70,9 @@ BUGFIX_*.md
 PHASE_*.md
 cleanup_*.py
 CLEANUP_*.md
+
+# Audio cache files
+data/audio_cache/
+web/audio/*.wav
+sessions/
+*.backup

@@ -49,7 +49,7 @@ torch>=2.0.0  # Required for Whisper and Silero VAD
 sounddevice>=0.4.6  # Audio recording with streaming support (Phase 2)
 
 # Utilities
-numpy>=1.24.0
+numpy>=1.24.0,<2.0.0  # Constrain to <2.0.0 for Numba compatibility (Whisper + VAD)
 pandas>=2.0.0
 tqdm>=4.65.0
 

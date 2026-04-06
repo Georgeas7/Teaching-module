@@ -327,17 +327,16 @@ with tab3:
                 ollama_model="mistral"
             )
             
-            # Enable voice if requested
             if st.session_state.voice_enabled:
                 try:
                     teacher.enable_voice(
                         rate=st.session_state.speech_rate,
                         volume=st.session_state.voice_volume,
-                        voice_gender="male"  # Craig voice (male)
+                        voice_gender="male" 
                     )
-                    st.info(f"🔊 Voice enabled: {st.session_state.speech_rate} WPM, Volume {int(st.session_state.voice_volume * 100)}%")
+                    st.info(f"Voice enabled: {st.session_state.speech_rate} WPM, Volume {int(st.session_state.voice_volume * 100)}%")
                 except Exception as e:
-                    st.warning(f"⚠️ Could not enable voice: {e}")
+                    st.warning(f" Could not enable voice: {e}")
                     st.info("Teaching will continue without voice output")
             
             # Teaching container
